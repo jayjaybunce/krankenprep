@@ -120,7 +120,7 @@ export const BossDropdown: FC<BossDropdownProps> = ({ raids, boss, setBoss, full
         <div
           ref={menuRef}
           style={{ top: menuPos.top, left: menuPos.left, width: menuPos.width }}
-          className="fixed z-20 rounded-xl border border-slate-700/60
+          className="fixed z-(--z-popover) rounded-xl border border-slate-700/60
             bg-slate-900/95 backdrop-blur-xl shadow-2xl shadow-slate-950/60
             overflow-hidden animate-in fade-in slide-in-from-top-2 duration-150"
         >

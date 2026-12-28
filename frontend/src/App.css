@@ -15,6 +15,25 @@
   --animate-note-highlight: note-highlight 2s ease-out forwards;
 }
 
+/*
+  App-wide stacking scale. Anything fixed-position or portaled to
+  document.body competes at the root stacking context, so it must use one
+  of these rather than a raw z-NN. Use as `z-(--z-modal)` in Tailwind.
+  Local stacking (sticky table headers, in-card overlays) can keep z-10..z-30.
+
+  The key rule: popovers (dropdown menus, toasts) are portaled to <body>, so
+  they must sit ABOVE modals, or a dropdown opened inside a modal renders
+  behind it.
+*/
+:root {
+  --z-floating: 40;  /* toolbars, FABs, floating viewers, mobile header */
+  --z-overlay: 50;   /* mobile nav drawer, upload popup */
+  --z-modal: 60;     /* blocking modals */
+  --z-popover: 70;   /* dropdown menus, search popups, toasts */
+  --z-tooltip: 80;
+  --z-lightbox: 90;  /* fullscreen image viewer (opens from inside modals) */
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 @keyframes shimmer {

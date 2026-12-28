@@ -274,7 +274,7 @@ const RaidplanSearchAndSelection: FC<RaidplanSearchAndSelectionProps> = ({
   return (
     <div
       className={`
-        fixed z-50 flex flex-col
+        fixed z-(--z-popover) flex flex-col
         rounded-xl border overflow-hidden
         animate-in fade-in slide-in-from-top-2 duration-200
         ${

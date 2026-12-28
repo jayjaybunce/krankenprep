@@ -1,6 +1,8 @@
 import { useEffect, useRef, type FC } from "react";
-import { Transformer, Ellipse, Text as KonvaText } from "react-konva";
-import type { Shape } from "./Planner";
+import { Ellipse, Text as KonvaText } from "react-konva";
+import type { Shape } from "./planTypes";
+import { bakeScale } from "./shapeUtils";
+import { ShapeTransformer } from "./ShapeTransformer";
 import { Transformer as TransformerType } from "konva/lib/shapes/Transformer";
 import Konva from "konva";
 
@@ -45,27 +47,17 @@ export const Circle: FC<CircleProps> = ({
         onTransformEnd={() => {
           const node = shapeRef.current;
           if (!node) return;
-
-          const scaleX = node.scaleX();
-          const scaleY = node.scaleY();
-
-          // Apply scale to radii
-          const radiusX = (shapeProps.radiusX || 20) * scaleX;
-          const radiusY = (shapeProps.radiusY || 20) * scaleY;
-
-          // Reset scale
+          const sx = node.scaleX();
+          const sy = node.scaleY();
           node.scaleX(1);
           node.scaleY(1);
-
-          onChange({
-            ...shapeProps,
-            x: node.x(),
-            y: node.y(),
-            rotation: node.rotation(),
-            radiusX: Math.max(5, radiusX),
-            radiusY: Math.max(5, radiusY),
-            labelFontSize: Math.max(8, (shapeProps.labelFontSize || 14) * Math.min(scaleX, scaleY)),
-          });
+          onChange(
+            bakeScale(
+              { ...shapeProps, x: node.x(), y: node.y(), rotation: node.rotation() },
+              sx,
+              sy,
+            ),
+          );
         }}
         onDragMove={(e) => {
           if (textRef.current) {
@@ -101,11 +93,7 @@ export const Circle: FC<CircleProps> = ({
         onTap={(e) => { e.cancelBubble = true; }}
       />
       {isSelected && !shapeProps.locked && (
-        <Transformer
-          ref={trRef}
-          flipEnabled={false}
-          anchorSize={Math.max(3, Math.min(8, Math.min(shapeProps.radiusX || 20, shapeProps.radiusY || 20) * 2 / 10))}
-        />
+        <ShapeTransformer ref={trRef} minDim={2 * Math.min(shapeProps.radiusX || 20, shapeProps.radiusY || 20)} />
       )}
     </>
   );

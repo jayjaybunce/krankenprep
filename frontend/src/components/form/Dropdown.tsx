@@ -412,7 +412,7 @@ export const Dropdown = <T = string,>({
         <div
           ref={menuRef}
           className={`
-            fixed z-50
+            fixed z-(--z-popover)
             border rounded-xl
             overflow-hidden
             ${menuVariants[variant]}

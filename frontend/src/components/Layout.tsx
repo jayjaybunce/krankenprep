@@ -87,7 +87,7 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
   return (
     <>
       {/* ── Mobile top bar (hidden on lg+) ── */}
-      <div className="lg:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between px-4 h-12 bg-black border-b border-neutral-900">
+      <div className="lg:hidden fixed top-0 left-0 right-0 z-(--z-floating) flex items-center justify-between px-4 h-12 bg-black border-b border-neutral-900">
         <button
           onClick={() => setIsMobileDrawerOpen(true)}
           className="p-1.5 rounded-md hover:bg-neutral-800 transition"
@@ -112,14 +112,14 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
       {/* ── Mobile drawer backdrop ── */}
       {isMobileDrawerOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-sm"
+          className="lg:hidden fixed inset-0 z-(--z-floating) bg-black/60 backdrop-blur-sm"
           onClick={() => setIsMobileDrawerOpen(false)}
         />
       )}
 
       {/* ── Mobile drawer panel ── */}
       <div
-        className={`lg:hidden fixed top-0 left-0 z-50 h-full w-72 bg-black border-r border-neutral-900 flex flex-col p-5 gap-5 overflow-y-auto transition-transform duration-300 ${
+        className={`lg:hidden fixed top-0 left-0 z-(--z-overlay) h-full w-72 bg-black border-r border-neutral-900 flex flex-col p-5 gap-5 overflow-y-auto transition-transform duration-300 ${
           isMobileDrawerOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >

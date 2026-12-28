@@ -1,6 +1,8 @@
 import { useEffect, useRef, type FC } from "react";
-import { Transformer, Line, Text as KonvaText } from "react-konva";
-import type { Shape } from "./Planner";
+import { Line, Text as KonvaText } from "react-konva";
+import type { Shape } from "./planTypes";
+import { bakeScale } from "./shapeUtils";
+import { ShapeTransformer } from "./ShapeTransformer";
 import { Transformer as TransformerType } from "konva/lib/shapes/Transformer";
 import Konva from "konva";
 
@@ -57,28 +59,17 @@ export const Triangle: FC<Triangle> = ({
         onTransformEnd={() => {
           const node = shapeRef.current;
           if (!node) return;
-
-          const scaleX = node.scaleX();
-          const scaleY = node.scaleY();
-
-          // Apply the scale to the points
-          const points = node.points();
-          const newPoints = points.map((point, index) => {
-            return index % 2 === 0 ? point * scaleX : point * scaleY;
-          });
-
-          // Reset scale
+          const sx = node.scaleX();
+          const sy = node.scaleY();
           node.scaleX(1);
           node.scaleY(1);
-
-          onChange({
-            ...shapeProps,
-            x: node.x(),
-            y: node.y(),
-            rotation: node.rotation(),
-            points: newPoints,
-            labelFontSize: Math.max(8, (shapeProps.labelFontSize || 14) * Math.min(scaleX, scaleY)),
-          });
+          onChange(
+            bakeScale(
+              { ...shapeProps, x: node.x(), y: node.y(), rotation: node.rotation() },
+              sx,
+              sy,
+            ),
+          );
         }}
         onDragMove={(e) => {
           if (textRef.current) {
@@ -114,10 +105,7 @@ export const Triangle: FC<Triangle> = ({
         onTap={(e) => { e.cancelBubble = true; }}
       />
       {isSelected && !shapeProps.locked && (
-        <Transformer
-          ref={trRef}
-          anchorSize={Math.max(3, Math.min(8, Math.min(ptMaxX - ptMinX, ptMaxY - ptMinY) / 10))}
-        />
+        <ShapeTransformer ref={trRef} minDim={Math.min(ptMaxX - ptMinX, ptMaxY - ptMinY)} />
       )}
     </>
   );

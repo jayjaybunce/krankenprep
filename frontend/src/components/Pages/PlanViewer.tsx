@@ -1,4 +1,5 @@
 import {
+  createRef,
   useState,
   type CSSProperties,
   type FC,
@@ -9,7 +10,9 @@ import {
 } from "react";
 import { useTheme, usePrepPreferences } from "../../hooks";
 import { PlanTab } from "../Planner/PlanTab";
-import type { Tab } from "../Planner/Planner";
+import type { Tab } from "../Planner/planTypes";
+import { loadTabs } from "../Planner/planModel";
+import type { Stage as StageType } from "konva/lib/Stage";
 import { ExternalLink, XIcon } from "lucide-react";
 import { noteThemes, themeCssVars } from "../../data/noteThemes";
 
@@ -22,12 +25,19 @@ type PlanViewerProps = {
 };
 
 const PlanViewer: FC<PlanViewerProps> = ({
-  tabs,
+  tabs: rawTabs,
   startingId,
   onClose,
   onTabChange,
   viewUrl,
 }) => {
+  // Saved content from any era: drops stored refs, repairs shapes, keeps ids.
+  // Boss lookup isn't needed just to view, so no raid data is passed.
+  const tabs = useMemo(() => loadTabs(rawTabs, []), [rawTabs]);
+  const stageRefs = useMemo(
+    () => tabs.map(() => createRef<StageType | null>()),
+    [tabs],
+  );
   const index = useMemo(() => {
     if (startingId) {
       const index = tabs.findIndex((x) => x.id === startingId);
@@ -114,6 +124,11 @@ const PlanViewer: FC<PlanViewerProps> = ({
                     onClick={() => handleTabClick(index)}
                   >
                     <span className="text-xl font-medium">{index + 1}</span>
+                    {tab.name && (
+                      <span className="text-sm font-medium max-w-48 truncate">
+                        {tab.name}
+                      </span>
+                    )}
                   </div>
                 ))}
               <div
@@ -169,7 +184,7 @@ const PlanViewer: FC<PlanViewerProps> = ({
                         height={baseH}
                         width={baseW}
                         key={tab.id}
-                        ref={tab.ref}
+                        ref={stageRefs[i]}
                         isActive={i === activeTab}
                         backgroundSrc={tab.backgroundSrc}
                         selectedId={null}

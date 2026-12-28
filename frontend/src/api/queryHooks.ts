@@ -4,7 +4,7 @@ import type { Region } from "../types/api/region"
 import type { Server } from "../types/api/server"
 import type { ExpansionResponse, Raid } from "../types/api/expansion"
 import type { CardVariant } from "../components/Card"
-import type { Tab } from "../components/Planner/Planner"
+import type { Tab } from "../components/Planner/planTypes"
 import type { User as UserType } from "../types/api/user"
 
 

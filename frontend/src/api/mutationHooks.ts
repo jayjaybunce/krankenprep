@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useKpApi } from "../hooks"
-import type { Tab } from "../components/Planner/Planner"
+import type { Tab } from "../components/Planner/planTypes"
 import type { BossLoot, TierSimRefreshConfig, TierSlotEntry } from "./queryHooks"
 
 type CreateTeamPayload = {
@@ -246,7 +246,11 @@ export const useCreateRaidplan = () => {
             method: "POST",
             headers,
             body: JSON.stringify(payload)
-        }).then(res => res.json() as Promise<Raidplan>),
+        }).then(async res => {
+            const data = await res.json().catch(() => ({}))
+            if (!res.ok) throw new Error(data.error ?? "Failed to save raid plan")
+            return data as Raidplan
+        }),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ["my_raidplans"]})
 
@@ -263,7 +267,11 @@ export const useUpdateRaidplan = (id: number | undefined) => {
         method: "PUT",
         headers,
         body: JSON.stringify(payload)
-      }).then(res => res.json() as Promise<Raidplan>),
+      }).then(async res => {
+            const data = await res.json().catch(() => ({}))
+            if (!res.ok) throw new Error(data.error ?? "Failed to save raid plan")
+            return data as Raidplan
+        }),
       onSuccess: () => {
         queryClient.invalidateQueries({ queryKey: [`raidplan_${id}`]})
       }

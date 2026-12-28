@@ -1,5 +1,7 @@
 import { useMemo, useState, type FC } from "react";
-import type { Shape } from "./Planner";
+import type { Shape } from "./planTypes";
+import type { ZOrderAction } from "./shapeUtils";
+import { BringToFront, SendToBack, ArrowUp, ArrowDown } from "lucide-react";
 import { CLASS_COLORS } from "../../data/classes";
 import { useGetClasses } from "../../api/queryHooks";
 
@@ -167,7 +169,15 @@ const ColorPicker: FC<ColorPickerProps> = ({ value, onChange }) => {
 type PropertiesPanelProps = {
   selectedShape: Shape | null;
   onUpdate: (changes: Partial<Shape>) => void;
+  onZOrder?: (action: ZOrderAction) => void;
 };
+
+const ARRANGE_BUTTONS = [
+  { action: "back", label: "Send to back (Ctrl/⌘ ⇧[)", Icon: SendToBack },
+  { action: "backward", label: "Send backward (Ctrl/⌘ [)", Icon: ArrowDown },
+  { action: "forward", label: "Bring forward (Ctrl/⌘ ])", Icon: ArrowUp },
+  { action: "front", label: "Bring to front (Ctrl/⌘ ⇧])", Icon: BringToFront },
+] as const;
 
 // Mapping of base class icons to their specializations, sourced from the
 // backend Class/Specialization tables (see useGetClasses in the component
@@ -213,6 +223,7 @@ const getShapeCategory = (
 export const PropertiesPanel: FC<PropertiesPanelProps> = ({
   selectedShape,
   onUpdate,
+  onZOrder,
 }) => {
   const { data: classesData } = useGetClasses();
 
@@ -240,17 +251,31 @@ export const PropertiesPanel: FC<PropertiesPanelProps> = ({
   const specs = baseClassSrc ? specsByClassIcon[baseClassSrc] : undefined;
 
   return (
-    <div className="flex flex-col gap-2.5 p-2.5 bg-linear-to-b from-slate-900 to-slate-800 rounded-lg shadow-xl border border-slate-700 w-56">
-      <h3 className="text-[10px] font-semibold text-slate-300 uppercase tracking-wide border-b border-slate-700 pb-0.5">
-        Properties
-      </h3>
-
-      {!selectedShape ? (
-        <div className="text-xs text-slate-400 text-center py-4">
-          Select an item to edit properties
-        </div>
-      ) : (
+    <div className="flex flex-col gap-3">
+      {!selectedShape ? null : (
         <>
+          {/* Arrange (z-order) */}
+          {onZOrder && (
+            <div className="space-y-1">
+              <label className="text-[10px] font-medium text-slate-400 uppercase tracking-wide">
+                Arrange
+              </label>
+              <div className="grid grid-cols-4 gap-1">
+                {ARRANGE_BUTTONS.map(({ action, label, Icon }) => (
+                  <button
+                    key={action}
+                    title={label}
+                    aria-label={label}
+                    onClick={() => onZOrder(action)}
+                    className="flex items-center justify-center py-1.5 rounded bg-slate-800 border border-slate-700 text-slate-300 hover:border-cyan-500 hover:text-cyan-400 transition-colors"
+                  >
+                    <Icon size={14} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Opacity */}
           <div className="space-y-1">
             <label className="text-[10px] font-medium text-slate-400 uppercase tracking-wide">

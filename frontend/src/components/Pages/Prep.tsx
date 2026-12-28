@@ -914,7 +914,7 @@ const BossDisplay: FC<BossProps> = ({
       {layoutMode === "notes" && (
         <button
           onClick={() => setShowAssignments(true)}
-          className="hidden lg:flex fixed top-6 right-6 z-40 items-center gap-2 px-4 py-2 rounded-lg font-semibold font-montserrat text-sm bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700 text-slate-300 hover:text-white shadow-lg transition-all duration-200"
+          className="hidden lg:flex fixed top-6 right-6 z-(--z-floating) items-center gap-2 px-4 py-2 rounded-lg font-semibold font-montserrat text-sm bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700 text-slate-300 hover:text-white shadow-lg transition-all duration-200"
         >
           <ClipboardList className="w-4 h-4" />
           Assignments

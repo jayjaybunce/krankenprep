@@ -1,6 +1,8 @@
 import { useEffect, useRef, type FC } from "react";
-import { Image as KonvaImage, Transformer, Text as KonvaText } from "react-konva";
-import type { Shape } from "./Planner";
+import { Image as KonvaImage, Text as KonvaText } from "react-konva";
+import type { Shape } from "./planTypes";
+import { bakeScale } from "./shapeUtils";
+import { ShapeTransformer } from "./ShapeTransformer";
 import useImage from "use-image";
 import { Transformer as TransformerType } from "konva/lib/shapes/Transformer";
 import Konva from "konva";
@@ -49,20 +51,17 @@ export const Image: FC<ImageProps> = ({
         onTransformEnd={() => {
           const node = shapeRef.current;
           if (!node) return;
-
-          const scaleX = node.scaleX();
-          const scaleY = node.scaleY();
+          const sx = node.scaleX();
+          const sy = node.scaleY();
           node.scaleX(1);
           node.scaleY(1);
-          onChange({
-            ...shapeProps,
-            x: node.x(),
-            y: node.y(),
-            rotation: node.rotation(),
-            width: Math.max(5, node.width() * scaleX),
-            height: Math.max(node.height() * scaleY),
-            labelFontSize: Math.max(8, (shapeProps.labelFontSize || 14) * Math.min(scaleX, scaleY)),
-          });
+          onChange(
+            bakeScale(
+              { ...shapeProps, x: node.x(), y: node.y(), rotation: node.rotation() },
+              sx,
+              sy,
+            ),
+          );
         }}
         onDragMove={(e) => {
           if (textRef.current) {
@@ -98,11 +97,7 @@ export const Image: FC<ImageProps> = ({
         onTap={(e) => { e.cancelBubble = true; }}
       />
       {isSelected && !shapeProps.locked && (
-        <Transformer
-          ref={trRef}
-          flipEnabled={false}
-          anchorSize={Math.max(3, Math.min(8, Math.min(shapeProps.width || 40, shapeProps.height || 40) / 10))}
-        />
+        <ShapeTransformer ref={trRef} minDim={Math.min(shapeProps.width || 40, shapeProps.height || 40)} />
       )}
     </>
   );

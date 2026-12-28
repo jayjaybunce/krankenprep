@@ -1,1128 +1,888 @@
 import {
-  useState,
-  type FC,
-  type DragEvent,
-  useEffect,
   createRef,
-  type RefObject,
   useCallback,
-  type Dispatch,
-  type SetStateAction,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FC,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from "react";
-import { Square, Circle as CircleIcon, Plus } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { v4 as uuid } from "uuid";
-import { Stage as StageType } from "konva/lib/Stage";
+import type Konva from "konva";
+import type { Stage as StageType } from "konva/lib/Stage";
 import type { KonvaEventObject } from "konva/lib/Node";
-import Konva from "konva";
-import { Toolbar, type AllowedShapes } from "./Toolbar";
-import { PropertiesPanel } from "./PropertiesPanel";
-import Dropdown from "../Dropdown";
-import { Card } from "../Card";
-import { useTheme, useUser } from "../../hooks";
 import { PlanTab } from "./PlanTab";
 import { useCreateRaidplan, useUpdateRaidplan } from "../../api/mutationHooks";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useUser } from "../../hooks";
 import type { RaidData } from "../../data/raids";
+import { CANVAS_HEIGHT, CANVAS_WIDTH, type Shape, type Tab } from "./planTypes";
+import { resolveBoss, saveTabs } from "./planModel";
+import {
+  bakeScale,
+  CanvasZoomContext,
+  normalizeShape,
+  reorderShapes,
+  type ZOrderAction,
+} from "./shapeUtils";
+import { usePlanEditor } from "./usePlanEditor";
+import { TopBar, type SaveStatus } from "./editor/TopBar";
+import { ToolRail, type Tool } from "./editor/ToolRail";
+import { AssetDrawer } from "./editor/AssetDrawer";
+import { SelectionBar, type Box } from "./editor/SelectionBar";
+import { ContextMenu, type MenuItem } from "./editor/ContextMenu";
+import { Inspector } from "./editor/Inspector";
+import { SlideStrip } from "./editor/SlideStrip";
+import { ShortcutSheet } from "./editor/ShortcutSheet";
+import {
+  ASSET_DRAG_MIME,
+  colorField,
+  makeImage,
+  makeShape,
+  type Asset,
+  type ShapeKind,
+} from "./editor/assets";
 
-export type Shape = {
-  type: AllowedShapes;
-  x: number;
-  y: number;
-  id: string;
-  scaleX: number;
-  scaleY: number;
-  height?: number;
-  stroke: string;
-  strokeWidth: number;
-  width?: number;
-  rotation: number;
-  fill: string;
-  src?: string | null;
-  opacity: number;
-  radiusX?: number;
-  radiusY?: number;
-  points?: number[]; // For line drawing
-  text?: string; // For text elements
-  fontSize?: number; // For text elements
-  fontFamily?: string; // For text elements
-  locked?: boolean; // For locking shapes
-  labelFontSize?: number; // Font size for shape label, scales with shape transforms
-  ringWidth?: number; // For ring shape: thickness (outerRadius - innerRadius)
-};
-
-export type Tab = {
-  id: string;
-  shapes: Shape[];
-  backgroundSrc: string;
-  ref: RefObject<StageType | null>;
-  raidIndex: number;
-  bossIndex: number;
-  backgroundIndex: number;
-  boss: string;
-};
+export type { Shape, Tab } from "./planTypes";
 
 type PlannerProps = {
-  tabs: Tab[];
-  setTabs: Dispatch<SetStateAction<Tab[]>>;
+  initialTabs: Tab[];
+  initialName: string;
   raidData: RaidData;
-  mode?: "edit" | "view" | "create";
-  id?: number | undefined;
-  minimode?: boolean;
-  name?: string;
+  mode: "create" | "edit" | "view";
+  /** The saved plan, when there is one. */
+  plan?: { id: number; shareId: string; editId: string; sequence: string; raid: string };
 };
 
-const Planner: FC<PlannerProps> = ({
-  tabs,
-  setTabs,
-  raidData,
-  mode,
-  id,
-  name = "",
-}) => {
-  const maxWidth = 1800;
-  const canvasHeight = 720;
-  const canvasWidth = 1280;
+type Menu = { x: number; y: number; canvasX: number; canvasY: number; onShape: boolean };
 
-  const calculateScaleFactor = () => {
-    // On mobile landscape the sidebar is hidden via CSS; exclude it from calculation
-    const isMobileLandscape = window.innerWidth < 1024;
-    const sideBarWidth = isMobileLandscape ? 0 : 279;
-    const toolBarWidth = 120;
-    const propertiesWidth = 224;
-    const totalXAxisPadding = 40;
-    const extraPadding = 40;
-    const xAxisUnavailableWidth =
-      sideBarWidth +
-      toolBarWidth +
-      propertiesWidth +
-      totalXAxisPadding +
-      extraPadding;
-    const maxAvailableWidth = window.innerWidth - xAxisUnavailableWidth;
-    const finalWidth =
-      maxAvailableWidth > maxWidth ? maxWidth : maxAvailableWidth;
-    return finalWidth / canvasWidth;
-  };
+const isTypingTarget = (target: EventTarget | null) => {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return (
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT" ||
+    el.isContentEditable
+  );
+};
+
+/** Visual centre, used to paste a selection centred on the cursor. */
+const visualCenter = (s: Shape) => {
+  if (s.type === "rect" || s.type === "img") {
+    return { cx: s.x + (s.width || 40) / 2, cy: s.y + (s.height || 40) / 2 };
+  }
+  return { cx: s.x, cy: s.y };
+};
+
+const Planner: FC<PlannerProps> = ({ initialTabs, initialName, raidData, mode, plan }) => {
+  const isViewing = mode === "view";
   const navigate = useNavigate();
   const location = useLocation();
-  const [dragEl, setDragEl] = useState<AllowedShapes | null>(null);
-  const [dragSrc, setDragSrc] = useState<string | null | undefined>(null);
-  const [isNpcDrag, setIsNpcDrag] = useState(false);
+  const user = useUser();
+  const editor = usePlanEditor(initialTabs, initialName);
+  const { tabs, active, updateTab, updateTabs, setActive, undo, redo, markSaved } = editor;
+  const tab = tabs[active];
+
+  const bossLoc = resolveBoss(raidData, tab.boss, tab.raidIndex, tab.bossIndex);
+  const boss = bossLoc ? raidData[bossLoc.raidIndex].bosses[bossLoc.bossIndex] : null;
+
+  // ── UI state (not part of the saved plan, not in undo history) ─────────────
+  const [tool, setTool] = useState<Tool>("select");
+  const [shapeKind, setShapeKind] = useState<ShapeKind>("circle");
+  const [drawColor, setDrawColor] = useState("#ffffff");
+  const [drawThickness, setDrawThickness] = useState(4);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [shiftPressed, setShiftPressed] = useState(false);
-  const [raid, setRaid] = useState<string | null>(raidData[0].raidName);
+  const [drawerOpen, setDrawerOpen] = useState(() => window.innerWidth >= 1024);
+  const [inspectorOverlay, setInspectorOverlay] = useState(false);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [clipboard, setClipboard] = useState<Shape[]>([]);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [box, setBox] = useState<Box | null>(null);
+  const [interacting, setInteracting] = useState(false);
+  const [zoom, setZoom] = useState(0.5);
+  const [thumbTick, setThumbTick] = useState(0);
+  const shiftRef = useRef(false);
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const areaRef = useRef<HTMLDivElement>(null);
 
-  const [activeTab, setActiveTab] = useState(0);
-  const [deleteTabConfirmIndex, setDeleteTabConfirmIndex] = useState<number | null>(null);
-  const [shapes, setShapes] = useState<Shape[]>([]);
-  const [groupKey] = useState(0);
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    shapeId?: string;
-  } | null>(null);
-  const [planName, setPlanName] = useState<string>(name);
-  const [copiedShapes, setCopiedShapes] = useState<Shape[]>([]);
-  const [drawingMode, setDrawingMode] = useState(false);
-  const [drawingColor, setDrawingColor] = useState("white");
-  const [scaleFactor, setScaleFactor] = useState(calculateScaleFactor());
-  const [drawingThickness, setDrawingThickness] = useState(2);
-  const user = useUser();
+  // One stable Konva stage ref per slide id.
+  const [stageRefs] = useState(() => new Map<string, RefObject<StageType | null>>());
+  const stageRef = useCallback(
+    (id: string) => {
+      let r = stageRefs.get(id);
+      if (!r) {
+        r = createRef<StageType | null>();
+        stageRefs.set(id, r);
+      }
+      return r;
+    },
+    [stageRefs],
+  );
 
-  const { mutate: createRaidplan } = useCreateRaidplan();
-  const { mutate: updateRaidPlan } = useUpdateRaidplan(id);
+  // ── Selection ───────────────────────────────────────────────────────────────
+  const selection = useMemo(() => {
+    const ids = new Set(selectedIds);
+    if (selectedId) ids.add(selectedId);
+    return ids;
+  }, [selectedId, selectedIds]);
+  const selectedShapes = useMemo(
+    () => tab.shapes.filter((s) => selection.has(s.id)),
+    [tab.shapes, selection],
+  );
+  const selectionKey = [...selection].sort().join(",");
 
-  const isViewing = mode === "view";
-
-  const handleSave = () => {
-    if (mode === "create") {
-      createRaidplan(
-        {
-          boss: tabs[0].boss,
-          name: planName,
-          user_id: user?.user?.id,
-          content: tabs,
-          sequence: location.pathname,
-          raid: raid ?? "",
-        },
-        {
-          onSuccess: (res) => {
-            navigate(location.pathname + `/${res.edit_id}`, {
-              flushSync: true,
-            });
-            setPlanName(res.name);
-          },
-        },
-      );
+  const select = useCallback((ids: string[]) => {
+    if (ids.length === 1) {
+      setSelectedId(ids[0]);
+      setSelectedIds([]);
+    } else {
+      setSelectedId(null);
+      setSelectedIds(ids);
     }
-    if (mode === "edit") {
-      updateRaidPlan({
-        boss: tabs[0].boss,
-        name: planName,
-        user_id: user?.user?.id,
-        content: tabs,
-        raidplan_id: id,
-        raid: raid ?? "",
-      });
-    }
-  };
+  }, []);
+  const clearSelection = useCallback(() => {
+    setSelectedId(null);
+    setSelectedIds([]);
+    setInspectorOverlay(false);
+  }, []);
 
-  const handleToolbarShapeDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const stageRef = tabs[activeTab].ref;
-    if (!stageRef.current || !dragEl) return;
-    const stage = stageRef.current;
-    stage?.setPointersPositions(e);
-    const position = stage.getPointerPosition();
-    const copyTabs = [...tabs];
-
-    // Only shapes get 0.7 opacity, images get full opacity (1.0)
-    const isShape =
-      dragEl === "rect" ||
-      dragEl === "circle" ||
-      dragEl === "triangle" ||
-      dragEl === "right triangle" ||
-      dragEl === "ring";
-
-    // NPC icons should be twice as large (80x80 instead of 40x40)
-    // Use the isNpcDrag flag set when dragging from the NPC icons section
-    const iconSize = isNpcDrag ? 80 : 40;
-
-    if (dragEl === "ring") {
-      copyTabs[activeTab].shapes = [
-        ...copyTabs[activeTab].shapes,
-        {
-          type: "ring",
-          x: position?.x as number,
-          y: position?.y as number,
-          id: uuid(),
-          scaleX: 1,
-          scaleY: 1,
-          stroke: "white",
-          strokeWidth: 0,
-          radiusX: 40,
-          radiusY: 40,
-          fill: "white",
-          rotation: 0,
-          opacity: 0.7,
-          ringWidth: 10,
-        },
-      ];
-      setTabs(copyTabs);
+  const handleShapeClick = (id: string | null) => {
+    if (!id) {
+      setSelectedId(null);
       return;
     }
-
-    if (dragEl === "text") {
-      copyTabs[activeTab].shapes = [
-        ...copyTabs[activeTab].shapes,
-        {
-          type: dragEl,
-          x: position?.x as number,
-          y: position?.y as number,
-          id: uuid(),
-          scaleX: 1,
-          scaleY: 1,
-          stroke: "white",
-          strokeWidth: 0,
-          fill: "white",
-          rotation: 0,
-          opacity: 1,
-          text: "Text",
-          fontSize: 24,
-          fontFamily: "Arial",
-        },
-      ];
-
-      setTabs(copyTabs);
-      return;
-    }
-
-    if (dragEl === "circle") {
-      copyTabs[activeTab].shapes = [
-        ...copyTabs[activeTab].shapes,
-        {
-          type: dragEl,
-          x: position?.x as number,
-          y: position?.y as number,
-          id: uuid(),
-          scaleX: 1,
-          scaleY: 1,
-          stroke: "white",
-          strokeWidth: 0,
-          radiusX: 20,
-          radiusY: 20,
-          fill: "white",
-          rotation: 0,
-          src: dragSrc,
-          opacity: isShape ? 0.7 : 1.0,
-        },
-      ];
-
-      setTabs(copyTabs);
-      return;
-    }
-
-    copyTabs[activeTab].shapes = [
-      ...copyTabs[activeTab].shapes,
-      {
-        type: dragEl,
-        x: position?.x as number,
-        y: position?.y as number,
-        id: uuid(),
-        scaleX: 1,
-        scaleY: 1,
-        stroke: "white",
-        strokeWidth: 0,
-        height: iconSize,
-        width: iconSize,
-        fill: "white",
-        rotation: 0,
-        src: dragSrc,
-        opacity: isShape ? 0.7 : 1.0,
-      },
-    ];
-
-    setTabs(copyTabs);
-  };
-
-  const handleChange = (changes: Shape) => {
-    const copyTabs = [...tabs];
-    copyTabs[activeTab].shapes = copyTabs[activeTab].shapes.map((shape) =>
-      shape.id === changes.id ? changes : shape,
-    );
-    setTabs(copyTabs);
-  };
-
-  const handlePropertyUpdate = (changes: Partial<Shape>) => {
-    // Update properties for selected shape(s)
-    const copyTabs = [...tabs];
-
-    if (selectedId) {
-      // Single selection - update the selected shape
-      copyTabs[activeTab].shapes = copyTabs[activeTab].shapes.map((shape) =>
-        shape.id === selectedId ? { ...shape, ...changes } : shape,
+    const shape = tab.shapes.find((s) => s.id === id);
+    if (shiftRef.current) {
+      // Locked shapes never join a multi-selection: the group can be dragged.
+      if (shape?.locked) return;
+      const current = [...selection].filter(
+        (sid) => !tab.shapes.find((s) => s.id === sid)?.locked,
       );
-    } else if (selectedIds.length > 0) {
-      // Multi-selection - update all selected shapes
-      copyTabs[activeTab].shapes = copyTabs[activeTab].shapes.map((shape) =>
-        selectedIds.includes(shape.id) ? { ...shape, ...changes } : shape,
-      );
+      select(current.includes(id) ? current.filter((s) => s !== id) : [...current, id]);
+    } else {
+      select([id]);
     }
-
-    setTabs(copyTabs);
   };
+
+  // ── Edits (all go through the editor so they're undoable) ──────────────────
+  const setShapes = useCallback(
+    (update: (shapes: Shape[]) => Shape[], opts?: { coalesceKey?: string }) =>
+      updateTab(
+        active,
+        (t) => {
+          const shapes = update(t.shapes);
+          return shapes === t.shapes ? t : { ...t, shapes };
+        },
+        opts,
+      ),
+    [updateTab, active],
+  );
+
+  const addShapes = (shapes: Shape[]) => {
+    setShapes((s) => [...s, ...shapes]);
+    select(shapes.map((s) => s.id));
+    setTool("select");
+  };
+
+  const centre = () => {
+    const off = (tab.shapes.length % 5) * 16 - 32;
+    return { x: CANVAS_WIDTH / 2 + off, y: CANVAS_HEIGHT / 2 + off };
+  };
+
+  const addAsset = (asset: Asset) => {
+    const c = centre();
+    addShapes([makeImage(asset, c.x, c.y)]);
+  };
+
+  const handleChange = (changed: Shape) =>
+    setShapes((s) => s.map((x) => (x.id === changed.id ? changed : x)));
 
   const handleGroupTransform = (ids: string[], groupNode: Konva.Group) => {
     if (!groupNode) return;
-
     const transform = groupNode.getAbsoluteTransform();
-    const copyTabs = [...tabs];
-
-    copyTabs[activeTab].shapes = copyTabs[activeTab].shapes.map((shape) => {
+    const decomposed = transform.decompose();
+    const moved = tab.shapes.map((shape) => {
       if (!ids.includes(shape.id)) return shape;
-
-      // Apply group transform to shape position
-      const pos = transform.point({ x: shape.x, y: shape.y });
-      const decomposed = transform.decompose();
-
-      return {
-        ...shape,
-        x: pos.x,
-        y: pos.y,
-        scaleX: shape.scaleX * decomposed.scaleX,
-        scaleY: shape.scaleY * decomposed.scaleY,
-        rotation: shape.rotation + decomposed.rotation,
-      };
+      // Bake the group's (uniform) scale into each shape's own dimensions.
+      // Never store it in scaleX/scaleY — that's what made shapes balloon.
+      const b = normalizeShape(shape);
+      const pos = transform.point({ x: b.x, y: b.y });
+      return bakeScale(
+        { ...b, x: pos.x, y: pos.y, rotation: b.rotation + decomposed.rotation },
+        decomposed.scaleX,
+        decomposed.scaleY,
+      );
     });
-
-    // Reset group transform BEFORE updating state
+    // Reset the group BEFORE committing, so shapes don't get the transform twice.
     groupNode.position({ x: 0, y: 0 });
     groupNode.rotation(0);
-    groupNode.scaleX(1);
-    groupNode.scaleY(1);
-    setTabs(copyTabs);
+    groupNode.scale({ x: 1, y: 1 });
+    setShapes(() => moved);
   };
 
+  const patchSelected = (changes: Partial<Shape>, coalesceKey?: string) =>
+    setShapes((s) => s.map((x) => (selection.has(x.id) ? { ...x, ...changes } : x)), {
+      coalesceKey,
+    });
+
+  const applyColor = (color: string) =>
+    setShapes((s) =>
+      s.map((x) => {
+        if (!selection.has(x.id)) return x;
+        const field = colorField(x);
+        return field ? { ...x, [field]: color } : x;
+      }),
+    );
+
+  const arrange = (action: ZOrderAction) => setShapes((s) => reorderShapes(s, selection, action));
+
+  const allLocked = selectedShapes.length > 0 && selectedShapes.every((s) => s.locked);
+  const toggleLock = () => patchSelected({ locked: !allLocked });
+
+  const duplicate = () => {
+    if (!selectedShapes.length) return;
+    addShapes(
+      selectedShapes.map((s) => ({ ...s, id: uuid(), x: s.x + 20, y: s.y + 20, locked: false })),
+    );
+  };
+
+  const remove = () => {
+    if (!selectedShapes.length) return;
+    setShapes((s) => s.filter((x) => !selection.has(x.id)));
+    clearSelection();
+  };
+
+  const copy = () => setClipboard(selectedShapes);
+
+  const paste = (at: { x: number; y: number } | null) => {
+    if (!clipboard.length) return;
+    let dx = 20;
+    let dy = 20;
+    if (at) {
+      const c = clipboard.map(visualCenter);
+      const cx = (Math.min(...c.map((p) => p.cx)) + Math.max(...c.map((p) => p.cx))) / 2;
+      const cy = (Math.min(...c.map((p) => p.cy)) + Math.max(...c.map((p) => p.cy))) / 2;
+      dx = at.x - cx;
+      dy = at.y - cy;
+    }
+    addShapes(clipboard.map((s) => ({ ...s, id: uuid(), x: s.x + dx, y: s.y + dy })));
+  };
+
+  const nudge = (dx: number, dy: number) =>
+    setShapes(
+      (s) => s.map((x) => (selection.has(x.id) && !x.locked ? { ...x, x: x.x + dx, y: x.y + dy } : x)),
+      { coalesceKey: "nudge:" + selectionKey },
+    );
+
+  const selectAll = () => select(tab.shapes.filter((s) => !s.locked).map((s) => s.id));
+
+  const handleUndo = () => {
+    undo();
+    clearSelection();
+  };
+  const handleRedo = () => {
+    redo();
+    clearSelection();
+  };
+
+  // ── Boss, map, slides ───────────────────────────────────────────────────────
+  const changeBoss = (raidIndex: number, bossIndex: number) => {
+    const nb = raidData[raidIndex].bosses[bossIndex];
+    updateTabs((ts) =>
+      ts.map((t) => {
+        const bi = t.backgroundIndex < nb.backgrounds.length ? t.backgroundIndex : 0;
+        return {
+          ...t,
+          raidIndex,
+          bossIndex,
+          boss: nb.name,
+          backgroundIndex: bi,
+          backgroundSrc: nb.backgrounds[bi]?.src ?? t.backgroundSrc,
+        };
+      }),
+    );
+  };
+
+  const changeMap = (i: number) => {
+    if (!boss?.backgrounds[i]) return;
+    updateTab(active, (t) => ({ ...t, backgroundIndex: i, backgroundSrc: boss.backgrounds[i].src }));
+  };
+
+  const goToSlide = (i: number) => {
+    setActive(i);
+    clearSelection();
+    setMenu(null);
+  };
+
+  const renameSlide = (i: number, name: string) =>
+    updateTab(i, (t) => {
+      if ((t.name ?? "") === name) return t;
+      const next = { ...t };
+      if (name) next.name = name;
+      else delete next.name;
+      return next;
+    });
+
+  const moveSlide = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= tabs.length) return;
+    const activeId = tabs[active].id;
+    const next = [...tabs];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    updateTabs(() => next, { active: next.findIndex((t) => t.id === activeId) });
+    clearSelection();
+  };
+
+  const copySlide = (i: number, keepName: boolean) => {
+    const src = tabs[i];
+    const copyTab: Tab = {
+      ...src,
+      id: uuid(), // a NEW id: Prep links to the original keep pointing at it
+      shapes: src.shapes.map((s) => ({ ...s, id: uuid() })),
+    };
+    if (keepName && src.name) copyTab.name = `${src.name} (copy)`;
+    else delete copyTab.name;
+    updateTabs((ts) => [...ts.slice(0, i + 1), copyTab, ...ts.slice(i + 1)], { active: i + 1 });
+    clearSelection();
+  };
+
+  const deleteSlide = (i: number) => {
+    if (tabs.length <= 1) return;
+    const activeId = tabs[active].id;
+    const next = tabs.filter((_, j) => j !== i);
+    const stillThere = next.findIndex((t) => t.id === activeId);
+    updateTabs(() => next, { active: stillThere !== -1 ? stillThere : Math.max(0, i - 1) });
+    clearSelection();
+  };
+
+  // ── Saving ──────────────────────────────────────────────────────────────────
+  const { mutate: createRaidplan } = useCreateRaidplan();
+  const { mutate: updateRaidplan } = useUpdateRaidplan(plan?.id);
+
+  const save = () => {
+    if (isViewing || saveStatus === "saving") return;
+    const doc = editor.doc;
+    const first = doc.tabs[0];
+    const firstLoc = resolveBoss(raidData, first.boss, first.raidIndex, first.bossIndex);
+    const raid = firstLoc ? raidData[firstLoc.raidIndex].raidName : (plan?.raid ?? "");
+    const payload = {
+      boss: first.boss,
+      name: doc.name,
+      user_id: user?.user?.id,
+      content: saveTabs(doc.tabs),
+      raid,
+    };
+    setSaveStatus("saving");
+    const onError = () => setSaveStatus("error");
+    if (mode === "create") {
+      createRaidplan(
+        { ...payload, sequence: location.pathname },
+        {
+          onSuccess: (res) => {
+            markSaved(doc);
+            setSaveStatus("saved");
+            navigate(`${location.pathname.replace(/\/$/, "")}/${res.edit_id}`);
+          },
+          onError,
+        },
+      );
+    } else {
+      updateRaidplan(
+        { ...payload, raidplan_id: plan?.id },
+        {
+          onSuccess: () => {
+            markSaved(doc);
+            setSaveStatus("saved");
+            setLastSavedAt(Date.now());
+          },
+          onError,
+        },
+      );
+    }
+  };
+
+  // Warn before closing the tab with unsaved changes.
+  useEffect(() => {
+    if (isViewing || !editor.dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isViewing, editor.dirty]);
+
+  // ── Canvas sizing: fit width AND height of the available area ──────────────
+  useLayoutEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setZoom(Math.max(0.2, Math.min(width / CANVAS_WIDTH, height / CANVAS_HEIGHT)));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const frameW = CANVAS_WIDTH * zoom;
+  const frameH = CANVAS_HEIGHT * zoom;
+
+  const toCanvas = (clientX: number, clientY: number, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    return {
+      x: ((clientX - r.left) / r.width) * CANVAS_WIDTH,
+      y: ((clientY - r.top) / r.height) * CANVAS_HEIGHT,
+    };
+  };
+
+  // ── Selection bar position: measured from the Konva nodes after render ─────
+  useLayoutEffect(() => {
+    const stage = stageRef(tab.id).current;
+    const raf = requestAnimationFrame(() => {
+      if (isViewing || selection.size === 0 || interacting || tool !== "select" || !stage) {
+        setBox(null);
+        return;
+      }
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      selection.forEach((id) => {
+        const node = stage.findOne((n: Konva.Node) => n.id() === id && n.name() === "shape");
+        if (!node) return;
+        const r = node.getClientRect();
+        minX = Math.min(minX, r.x);
+        minY = Math.min(minY, r.y);
+        maxX = Math.max(maxX, r.x + r.width);
+        maxY = Math.max(maxY, r.y + r.height);
+      });
+      setBox(
+        minX === Infinity
+          ? null
+          : { x: minX * zoom, y: minY * zoom, width: (maxX - minX) * zoom, height: (maxY - minY) * zoom },
+      );
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [tab, selection, interacting, tool, zoom, isViewing, stageRef]);
+
+  // Hide the bar while a shape is being dragged or resized.
+  useEffect(() => {
+    const stage = stageRef(tab.id).current;
+    if (!stage) return;
+    stage.on("dragstart.kpsel transformstart.kpsel", () => setInteracting(true));
+    stage.on("dragend.kpsel transformend.kpsel", () => setInteracting(false));
+    return () => {
+      stage.off(".kpsel");
+    };
+  }, [tab.id, stageRef]);
+
+  // ── Slide thumbnails ────────────────────────────────────────────────────────
+  useEffect(() => {
+    // Re-render once more after images have had time to load.
+    const t = setTimeout(() => setThumbTick((n) => n + 1), 2500);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const next: Record<string, string> = {};
+      tabs.forEach((slide) => {
+        const stage = stageRef(slide.id).current;
+        if (!stage) return;
+        const transformers = stage.find("Transformer");
+        transformers.forEach((tr) => tr.visible(false));
+        try {
+          next[slide.id] = stage.toDataURL({ pixelRatio: 0.26, mimeType: "image/jpeg", quality: 0.75 });
+        } catch {
+          // A cross-origin icon tainted the canvas: the strip falls back to the map image.
+        } finally {
+          transformers.forEach((tr) => tr.visible(true));
+        }
+      });
+      setThumbs(next);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [tabs, thumbTick, stageRef]);
+
+  // ── Context menu ────────────────────────────────────────────────────────────
   const handleContextMenu = (e: KonvaEventObject<PointerEvent>) => {
     e.evt.preventDefault();
-    const stage = e.target.getStage();
-    const pointerPosition = stage?.getPointerPosition();
-
-    if (!pointerPosition) return;
-
-    // Check if a shape was right-clicked
-    const shapeId = e.target.id();
-    const isShape = shapeId && shapeId !== "background";
-
-    setContextMenu({
-      x: pointerPosition.x,
-      y: pointerPosition.y,
-      shapeId: isShape ? shapeId : undefined,
-    });
+    if (isViewing) return;
+    const p = e.target.getStage()?.getPointerPosition();
+    if (!p) return;
+    const id = e.target.id();
+    const shapeId = id && id !== "background" ? id : null;
+    if (shapeId && !selection.has(shapeId)) select([shapeId]);
+    if (!shapeId) clearSelection();
+    setTool("select");
+    setMenu({ x: p.x * zoom, y: p.y * zoom, canvasX: p.x, canvasY: p.y, onShape: !!shapeId });
   };
 
-  const handleLockShape = () => {
-    if (!contextMenu?.shapeId) return;
+  const narrow = typeof window !== "undefined" && window.innerWidth < 1024;
+  const menuItems: MenuItem[] = menu?.onShape
+    ? [
+        { label: "Duplicate", shortcut: "Ctrl/⌘ D", onSelect: duplicate },
+        { label: "Copy", shortcut: "Ctrl/⌘ C", onSelect: copy },
+        { label: "Paste", shortcut: "Ctrl/⌘ V", onSelect: () => paste({ x: menu.canvasX, y: menu.canvasY }), disabled: !clipboard.length },
+        { divider: true },
+        { label: "Bring to front", shortcut: "Ctrl/⌘ ⇧ ]", onSelect: () => arrange("front") },
+        { label: "Bring forward", shortcut: "Ctrl/⌘ ]", onSelect: () => arrange("forward") },
+        { label: "Send backward", shortcut: "Ctrl/⌘ [", onSelect: () => arrange("backward") },
+        { label: "Send to back", shortcut: "Ctrl/⌘ ⇧ [", onSelect: () => arrange("back") },
+        { divider: true },
+        { label: allLocked ? "Unlock" : "Lock", shortcut: "Ctrl/⌘ L", onSelect: toggleLock },
+        ...(narrow ? [{ label: "Edit details…", onSelect: () => setInspectorOverlay(true) }] : []),
+        { divider: true },
+        { label: "Delete", shortcut: "⌫", onSelect: remove, danger: true },
+      ]
+    : menu
+      ? [
+          { label: "Paste here", shortcut: "Ctrl/⌘ V", onSelect: () => paste({ x: menu.canvasX, y: menu.canvasY }), disabled: !clipboard.length },
+          { divider: true },
+          { label: "Add circle here", onSelect: () => addShapes([makeShape("circle", menu.canvasX, menu.canvasY)]) },
+          { label: "Add rectangle here", onSelect: () => addShapes([makeShape("rect", menu.canvasX, menu.canvasY)]) },
+          { label: "Add text here", onSelect: () => addShapes([makeShape("text", menu.canvasX, menu.canvasY)]) },
+          { divider: true },
+          { label: "Select all", shortcut: "Ctrl/⌘ A", onSelect: selectAll, disabled: !tab.shapes.length },
+        ]
+      : [];
 
-    const copyTabs = [...tabs];
-    const shapeIndex = copyTabs[activeTab].shapes.findIndex(
-      (s) => s.id === contextMenu.shapeId,
-    );
+  // ── Keyboard ────────────────────────────────────────────────────────────────
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (helpOpen || isTypingTarget(e.target)) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+    const has = selectedShapes.length > 0;
 
-    if (shapeIndex !== -1) {
-      copyTabs[activeTab].shapes[shapeIndex] = {
-        ...copyTabs[activeTab].shapes[shapeIndex],
-        locked: true,
-      };
-      setTabs(copyTabs);
-      setSelectedId(null);
-      setSelectedIds([]);
-    }
-    setContextMenu(null);
-  };
-
-  const handleUnlockShape = () => {
-    if (!contextMenu?.shapeId) return;
-
-    const copyTabs = [...tabs];
-    const shapeIndex = copyTabs[activeTab].shapes.findIndex(
-      (s) => s.id === contextMenu.shapeId,
-    );
-
-    if (shapeIndex !== -1) {
-      copyTabs[activeTab].shapes[shapeIndex] = {
-        ...copyTabs[activeTab].shapes[shapeIndex],
-        locked: false,
-      };
-      setTabs(copyTabs);
-    }
-    setContextMenu(null);
-  };
-
-  const handleAddShape = (type: AllowedShapes) => {
-    if (!contextMenu) return;
-
-    // Only shapes get 0.7 opacity, images get full opacity (1.0)
-    const isShape =
-      type === "rect" ||
-      type === "circle" ||
-      type === "triangle" ||
-      type === "right triangle" ||
-      type === "ring";
-
-    setShapes([
-      ...shapes,
-      {
-        type,
-        x: contextMenu.x,
-        y: contextMenu.y,
-        id: uuid(),
-        scaleX: 1,
-        scaleY: 1,
-        strokeWidth: 0,
-        stroke: "",
-
-        fill: "black",
-        rotation: 0,
-        radiusX: 40,
-        radiusY: 40,
-        opacity: isShape ? 0.7 : 1.0,
-      },
-    ]);
-    setContextMenu(null);
-  };
-
-  const handleBossChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const value = e.target.value;
-    if (!value) {
+    if (mod && k === "s") {
+      e.preventDefault();
+      save();
       return;
     }
-    const [raidIndex, bossIndex] = value.split("-").map(Number);
-    const newBoss = raidData[raidIndex].bosses[bossIndex];
-
-    // Update all tabs to use the same boss, but preserve or reset backgroundIndex
-    const copyTabs = tabs.map((tab) => {
-      // Keep the current backgroundIndex if the new boss has that many raidData,
-      // otherwise reset to 0
-      const backgroundIndex =
-        tab.backgroundIndex < newBoss.backgrounds.length
-          ? tab.backgroundIndex
-          : 0;
-
-      return {
-        ...tab,
-        raidIndex,
-        bossIndex,
-        backgroundIndex,
-        boss: newBoss.name,
-        backgroundSrc: newBoss.backgrounds[backgroundIndex].src,
-      };
-    });
-    setRaid(raidData[raidIndex].raidName);
-    setTabs(copyTabs);
-  };
-
-  const getCurrentBoss = () => {
-    const currentTab = tabs[activeTab];
-    if (!currentTab) return null;
-    return raidData[currentTab.raidIndex]?.bosses[currentTab.bossIndex];
-  };
-
-  const handleAddTab = () => {
-    const currentTab = tabs[activeTab];
-    const copiedShapes: Shape[] = currentTab.shapes.map((shape) => {
-      return {
-        ...shape,
-        id: uuid(),
-      };
-    });
-    const newTab: Tab = {
-      ...currentTab,
-      id: uuid(),
-      ref: createRef<StageType>(),
-      shapes: copiedShapes,
-    };
-    const newTabs = tabs ? [...tabs, newTab] : [newTab];
-    setTabs(newTabs);
-    setActiveTab(newTabs.length - 1);
-  };
-
-  const handleTabClick = (index: number) => {
-    setActiveTab(index);
-  };
-
-  const handleDeleteTab = (index: number) => {
-    if (tabs.length <= 1) return;
-    const newTabs = tabs.filter((_, i) => i !== index);
-    setTabs(newTabs);
-    setDeleteTabConfirmIndex(null);
-    if (activeTab >= newTabs.length) {
-      setActiveTab(newTabs.length - 1);
-    } else if (activeTab === index) {
-      setActiveTab(Math.max(0, index - 1));
+    if (e.key === "?") {
+      setHelpOpen(true);
+      return;
     }
-  };
+    if (isViewing) return;
 
-  const handleBackgroundChange = (n: number) => {
-    const currentTab = tabs[activeTab];
-    if (!currentTab) return;
-    const { raidIndex, bossIndex } = currentTab;
-    const copyTabs = [...tabs];
-    copyTabs[activeTab] = {
-      ...copyTabs[activeTab],
-      backgroundSrc: raidData[raidIndex].bosses[bossIndex].backgrounds[n].src,
-      backgroundIndex: n,
-    };
-    setTabs(copyTabs);
-  };
-
-  useEffect(() => {
-    const handleClick = () => {
-      setContextMenu(null);
-    };
-    const handleShiftPress = (e: KeyboardEvent) => {
-      if (e.key == "Shift") {
-        if (e.type == "keyup") {
-          if (shiftPressed) {
-            setShiftPressed(false);
-          }
-        }
-        if (e.type == "keydown") {
-          if (!shiftPressed) {
-            setShiftPressed(true);
-          }
-        }
+    if (mod) {
+      if (k === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if (k === "y") {
+        e.preventDefault();
+        handleRedo();
+      } else if (k === "c" && has) {
+        e.preventDefault();
+        copy();
+      } else if (k === "v" && clipboard.length) {
+        e.preventDefault();
+        paste(pointerRef.current);
+      } else if (k === "d" && has) {
+        e.preventDefault();
+        duplicate();
+      } else if (k === "a") {
+        e.preventDefault();
+        selectAll();
+      } else if (k === "l" && has) {
+        e.preventDefault();
+        toggleLock();
+      } else if ((e.code === "BracketRight" || e.code === "BracketLeft") && has) {
+        e.preventDefault();
+        const up = e.code === "BracketRight";
+        arrange(e.shiftKey ? (up ? "front" : "back") : up ? "forward" : "backward");
       }
-    };
+      return;
+    }
+    if (e.altKey) return;
 
-    window.addEventListener("click", handleClick);
-    window.addEventListener("keydown", handleShiftPress);
-    window.addEventListener("keyup", handleShiftPress);
-    return () => {
-      window.removeEventListener("click", handleClick);
-      window.removeEventListener("keydown", handleShiftPress);
-      window.removeEventListener("keyup", handleShiftPress);
-    };
-  }, [shiftPressed]);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Delete key handler
-      if (e.key === "Delete") {
-        if (selectedId || selectedIds.length > 0) {
-          setTabs((prevTabs: Tab[]) =>
-            prevTabs.map((tab, i) =>
-              i === activeTab
-                ? {
-                    ...tab,
-                    shapes: tab.shapes.filter(
-                      (s: Shape) =>
-                        s.id !== selectedId && !selectedIds.includes(s.id),
-                    ),
-                  }
-                : tab,
-            ),
-          );
-          setSelectedId(null);
-          setSelectedIds([]);
+    const step = e.shiftKey ? 10 : 1;
+    switch (e.key) {
+      case "Escape":
+        if (menu) setMenu(null);
+        else if (tool !== "select") setTool("select");
+        else clearSelection();
+        return;
+      case "Delete":
+      case "Backspace":
+        if (has) {
+          e.preventDefault();
+          remove();
         }
-      }
-
-      // Copy (Ctrl+C) handler
-      if ((e.ctrlKey || e.metaKey) && e.key === "c" && !e.repeat) {
-        const selectedSet = new Set(selectedIds);
-        if (selectedId) selectedSet.add(selectedId);
-        const shapesToCopy = tabs[activeTab].shapes.filter((shape) =>
-          selectedSet.has(shape.id),
+        return;
+      case "ArrowUp":
+      case "ArrowDown":
+      case "ArrowLeft":
+      case "ArrowRight":
+        if (!has) return;
+        e.preventDefault();
+        nudge(
+          e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0,
+          e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0,
         );
-        if (shapesToCopy.length > 0) {
-          setCopiedShapes(shapesToCopy);
-          e.preventDefault();
-        }
-      }
-
-      // Paste (Ctrl+V) handler
-      if ((e.ctrlKey || e.metaKey) && e.key === "v" && !e.repeat) {
-        if (copiedShapes.length > 0) {
-          const stage = tabs[activeTab].ref.current;
-          const pointerPos = stage?.getPointerPosition();
-
-          // Compute the visual center of each shape (accounts for anchor differences
-          // between shape types — circles use center, rects/images use top-left)
-          const getVisualCenter = (s: Shape) => {
-            switch (s.type) {
-              case "circle":
-              case "ring":
-                return { cx: s.x, cy: s.y };
-              case "rect":
-              case "img":
-                return { cx: s.x + (s.width || 40) / 2, cy: s.y + (s.height || 40) / 2 };
-              default:
-                return { cx: s.x, cy: s.y };
-            }
-          };
-
-          let newShapes: Shape[];
-
-          if (pointerPos) {
-            // Compute bounding box center using visual centers
-            const centers = copiedShapes.map(getVisualCenter);
-            const minX = Math.min(...centers.map((c) => c.cx));
-            const minY = Math.min(...centers.map((c) => c.cy));
-            const maxX = Math.max(...centers.map((c) => c.cx));
-            const maxY = Math.max(...centers.map((c) => c.cy));
-            const centerX = (minX + maxX) / 2;
-            const centerY = (minY + maxY) / 2;
-
-            // Offset so the visual center of the selection lands on the cursor
-            const offsetX = pointerPos.x - centerX;
-            const offsetY = pointerPos.y - centerY;
-
-            newShapes = copiedShapes.map((shape) => ({
-              ...shape,
-              id: uuid(),
-              x: shape.x + offsetX,
-              y: shape.y + offsetY,
-            }));
-          } else {
-            // Fallback if cursor is not over the canvas
-            newShapes = copiedShapes.map((shape) => ({
-              ...shape,
-              id: uuid(),
-              x: shape.x + 20,
-              y: shape.y + 20,
-            }));
-          }
-
-          setTabs((prevTabs: Tab[]) =>
-            prevTabs.map((tab, i) =>
-              i === activeTab
-                ? { ...tab, shapes: [...tab.shapes, ...newShapes] }
-                : tab,
-            ),
-          );
-
-          // Select the newly pasted shapes
-          if (newShapes.length === 1) {
-            setSelectedId(newShapes[0].id);
-            setSelectedIds([]);
-          } else {
-            setSelectedIds(newShapes.map((s) => s.id));
-            setSelectedId(null);
-          }
-
-          e.preventDefault();
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [selectedId, selectedIds, activeTab, copiedShapes, tabs]);
-
-  const currentBoss = getCurrentBoss();
-  const { colorMode } = useTheme();
-
-  // Prepare options for background dropdown
-  const backgroundOptions = currentBoss
-    ? currentBoss.backgrounds.map((bg, index) => ({
-        value: index.toString(),
-        label: bg.name,
-      }))
-    : [];
-
-  const handleShapeClick = useCallback(
-    (id: string) => {
-      if (shiftPressed) {
-        // If we have a single selection, start multi-select with it
-        const currentSelection =
-          selectedId && !selectedIds.includes(selectedId)
-            ? [...selectedIds, selectedId]
-            : [...selectedIds];
-
-        // Toggle the id in selectedIds
-        if (currentSelection.includes(id)) {
-          // Remove from selection
-          setSelectedIds(
-            currentSelection.filter((selectedId) => selectedId !== id),
-          );
-        } else {
-          // Add to selection
-          setSelectedIds([...currentSelection, id]);
-        }
-        // Clear single selection when in multi-select mode
-        setSelectedId(null);
-      } else {
-        // Single selection - clear multi-select
-        setSelectedId(id);
-        setSelectedIds([]);
-      }
-    },
-    [shiftPressed, selectedIds, selectedId],
-  );
-
-  const handleAddLine = (line: Shape) => {
-    setTabs((prevTabs: Tab[]) =>
-      prevTabs.map((tab, i) =>
-        i === activeTab ? { ...tab, shapes: [...tab.shapes, line] } : tab,
-      ),
-    );
+        return;
+    }
+    if (k === "v") setTool("select");
+    else if (k === "p") setTool("draw");
+    else if (k === "t") setTool("text");
+    else if (k === "r") setTool("shape");
   };
-
+  const keyHandler = useRef(onKeyDown);
   useEffect(() => {
-    const listener = () => {
-      setScaleFactor(calculateScaleFactor());
+    keyHandler.current = onKeyDown;
+  });
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.key === "Shift") shiftRef.current = true;
+      keyHandler.current(e);
     };
-    window.addEventListener("resize", listener);
-
+    const up = (e: KeyboardEvent) => {
+      if (e.key === "Shift") shiftRef.current = false;
+    };
+    // Switching windows while holding Shift used to leave it stuck on.
+    const blur = () => {
+      shiftRef.current = false;
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
     return () => {
-      window.removeEventListener("resize", listener);
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
     };
   }, []);
 
+  // ── Canvas frame events ─────────────────────────────────────────────────────
+  const onFrameDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!isViewing && e.dataTransfer.types.includes(ASSET_DRAG_MIME)) e.preventDefault();
+  };
+  const onFrameDrop = (e: DragEvent<HTMLDivElement>) => {
+    const raw = e.dataTransfer.getData(ASSET_DRAG_MIME);
+    if (!raw || isViewing) return;
+    e.preventDefault();
+    try {
+      const asset = JSON.parse(raw) as Pick<Asset, "src" | "size">;
+      const p = toCanvas(e.clientX, e.clientY, e.currentTarget);
+      addShapes([makeImage(asset, p.x, p.y)]);
+    } catch {
+      // not one of ours
+    }
+  };
+  const onPlace = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const p = toCanvas(e.clientX, e.clientY, e.currentTarget);
+    addShapes([makeShape(tool === "text" ? "text" : shapeKind, p.x, p.y)]);
+  };
+
+  const placing = !isViewing && (tool === "text" || tool === "shape");
+  let hint = "";
+  if (!isViewing) {
+    if (tool === "shape") hint = "Click the map to place it · Esc to cancel";
+    else if (tool === "text") hint = "Click the map to add text · double-click text to edit it";
+    else if (tool === "draw") hint = "Drag on the map to draw · Esc when done";
+    else if (!tab.shapes.length) hint = "Add icons from the left, or pick a tool";
+    else if (!selectedShapes.length) hint = "Click an item to edit it · right-click for more";
+  }
+
+  const selectionColor = (() => {
+    if (!selectedShapes.length) return null;
+    const fields = selectedShapes.map(colorField);
+    if (fields.some((f) => f === null)) return null;
+    const first = selectedShapes[0];
+    return (fields[0] === "stroke" ? first.stroke : first.fill) || "#ffffff";
+  })();
+
+  const firstSelectedIndex = tab.shapes.findIndex((s) => selection.has(s.id));
+  // Always mounted when editing so the canvas keeps the same size on select.
+  const showInspector = !isViewing;
+  const origin = window.location.origin;
+  const sequence = plan?.sequence || "/plan";
+
   return (
-    <div className="flex justify-center items-start min-h-screen p-8">
-      <Card variant="elevated" hover={false}>
-        <div className="flex flex-col pl-4 ">
-          {/* Top Controls Row */}
-          <div className="flex flex-row gap-4 flex-wrap">
-            <div className="flex flex-col gap-2 min-w-[250px]">
-              <label
-                htmlFor="plan-name"
-                className={`text-sm font-semibold ${
-                  colorMode === "dark" ? "text-slate-300" : "text-slate-700"
-                }`}
-              >
-                Plan Name:
-              </label>
-              <input
-                id="plan-name"
-                type="text"
-                value={planName}
-                onChange={(e) => setPlanName(e.target.value)}
-                placeholder="Enter plan name..."
-                disabled={isViewing}
-                className={`
-                  px-4 py-2.5 min-h-[42px] text-sm
-                  border rounded-xl font-medium
-                  transition-all duration-200
-                  ${
-                    colorMode === "dark"
-                      ? "bg-slate-900/50 backdrop-blur-xl border-slate-800 text-slate-50 placeholder-slate-500 hover:bg-slate-900/70 hover:border-slate-700 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20 focus:outline-none"
-                      : "bg-white/80 backdrop-blur-sm border-slate-200 text-slate-900 placeholder-slate-400 hover:bg-white hover:border-slate-300 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20 focus:outline-none"
-                  }
-                  ${isViewing ? "opacity-50 cursor-not-allowed" : ""}
-                `}
-              />
-            </div>
+    <div className="flex h-[calc(100dvh-3rem)] flex-col bg-slate-950 font-montserrat text-slate-200 lg:h-dvh">
+      <TopBar
+        isViewing={isViewing}
+        planName={editor.name}
+        onPlanName={editor.setName}
+        raidData={raidData}
+        bossLoc={bossLoc}
+        bossName={tab.boss}
+        backgroundSrc={tab.backgroundSrc}
+        onBossChange={changeBoss}
+        onMapChange={changeMap}
+        canUndo={editor.canUndo}
+        canRedo={editor.canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        dirty={editor.dirty}
+        saveStatus={saveStatus}
+        lastSavedAt={lastSavedAt}
+        isNew={mode === "create"}
+        onSave={save}
+        viewUrl={plan ? `${origin}${sequence}/${plan.shareId}` : null}
+        editUrl={plan && mode === "edit" ? `${origin}${sequence}/${plan.editId}` : null}
+        onHelp={() => setHelpOpen(true)}
+      />
 
-            <div className="flex flex-col gap-2 min-w-[250px]">
-              <label
-                htmlFor="boss-select"
-                className={`text-sm font-semibold ${
-                  colorMode === "dark" ? "text-slate-300" : "text-slate-700"
-                }`}
-              >
-                Select Boss:
-              </label>
-              <select
-                id="boss-select"
-                disabled={isViewing}
-                className={`
-                  px-4 py-2.5 min-h-[42px] text-sm
-                  border rounded-xl font-medium
-                  transition-all duration-200
-                  cursor-pointer
-                  ${
-                    colorMode === "dark"
-                      ? "bg-slate-900/50 backdrop-blur-xl border-slate-800 text-slate-50 hover:bg-slate-900/70 hover:border-slate-700 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20"
-                      : "bg-white/80 backdrop-blur-sm border-slate-200 text-slate-900 hover:bg-white hover:border-slate-300 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20"
-                  }
-                  ${isViewing ? "opacity-50 cursor-not-allowed" : ""}
-                `}
-                onChange={handleBossChange}
-                value={
-                  tabs[activeTab]
-                    ? `${tabs[activeTab].raidIndex}-${tabs[activeTab].bossIndex}`
-                    : ""
-                }
-              >
-                <option value="">Choose a boss...</option>
-                {raidData?.map((raid, raidIndex) => (
-                  <optgroup key={raidIndex} label={raid.raidName}>
-                    {raid.bosses.map((boss, bossIndex) => (
-                      <option
-                        key={bossIndex}
-                        value={`${raidIndex}-${bossIndex}`}
-                      >
-                        {boss.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex flex-col gap-2 min-w-[200px]">
-              <Dropdown
-                label="Select Map:"
-                options={backgroundOptions}
-                value={tabs[activeTab]?.backgroundIndex.toString() ?? "0"}
-                onChange={(value) =>
-                  handleBackgroundChange(
-                    Array.isArray(value) ? Number(value[0]) : Number(value),
-                  )
-                }
-                placeholder="Choose a map..."
-                variant="default"
-                size="md"
-                disabled={
-                  isViewing ||
-                  !currentBoss ||
-                  currentBoss.backgrounds.length === 0
-                }
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Tabs */}
-        <div className="flex flex-col gap-2 pl-4">
-          <label
-            className={`text-sm font-semibold ${
-              colorMode === "dark" ? "text-slate-300" : "text-slate-700"
-            }`}
-          >
-            Slides:
-          </label>
-          <div className="flex flex-row w-full gap-2 items-center flex-wrap">
-            {tabs &&
-              tabs.map((tab, index) => (
-                <div key={tab.id} className="relative">
-                  {deleteTabConfirmIndex === index ? (
-                    <div className={`flex items-center gap-1 px-3 py-2 rounded-xl border text-xs font-medium ${
-                      colorMode === "dark"
-                        ? "bg-red-900/30 border-red-600 text-red-300"
-                        : "bg-red-50 border-red-400 text-red-700"
-                    }`}>
-                      <span>Delete slide {index + 1}?</span>
-                      <button
-                        className="px-1.5 py-0.5 rounded bg-red-500 text-white hover:bg-red-600 transition-colors"
-                        onClick={() => handleDeleteTab(index)}
-                      >
-                        Yes
-                      </button>
-                      <button
-                        className={`px-1.5 py-0.5 rounded hover:opacity-80 transition-opacity ${
-                          colorMode === "dark" ? "bg-slate-700 text-slate-300" : "bg-slate-200 text-slate-700"
-                        }`}
-                        onClick={() => setDeleteTabConfirmIndex(null)}
-                      >
-                        No
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      className={`
-                        flex items-center gap-2 px-4 py-2 rounded-xl
-                        border transition-all duration-200 cursor-pointer
-                        ${
-                          activeTab === index
-                            ? colorMode === "dark"
-                              ? "bg-cyan-500/20 border-cyan-500 text-cyan-400"
-                              : "bg-cyan-50 border-cyan-500 text-cyan-700"
-                            : colorMode === "dark"
-                              ? "bg-slate-900/50 border-slate-800 text-slate-300 hover:bg-slate-900/70 hover:border-slate-700"
-                              : "bg-white/80 border-slate-200 text-slate-700 hover:bg-white hover:border-slate-300"
-                        }
-                      `}
-                      onClick={() => handleTabClick(index)}
-                    >
-                      <span className="text-sm font-medium">{index + 1}</span>
-                      {!isViewing && tabs.length > 1 && (
-                        <button
-                          className="w-4 h-4 flex items-center justify-center rounded-full text-slate-500 hover:text-red-400 hover:bg-red-500/20 transition-colors text-xs leading-none"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDeleteTabConfirmIndex(index);
-                          }}
-                          title="Delete slide"
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))}
-            {!isViewing && (
-              <button
-                onClick={handleAddTab}
-                title="Add slide"
-                className={`
-                    flex items-center justify-center p-2 rounded-xl
-                    border transition-all duration-200
-                    ${
-                      colorMode === "dark"
-                        ? "bg-slate-900/50 border-slate-800 text-slate-300 hover:bg-slate-900/70 hover:border-slate-700"
-                        : "bg-white/80 border-slate-200 text-slate-700 hover:bg-white hover:border-slate-300"
-                    }
-                  `}
-              >
-                <Plus size={16} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Canvas Area */}
-        <div className="flex flex-row justify-center mt-2">
-          {!isViewing && (
-            <div className="flex flex-col gap-2">
-              <Toolbar
-                setDragEl={setDragEl}
-                setDragSrc={setDragSrc}
-                drawingMode={drawingMode}
-                setDrawingMode={setDrawingMode}
-                drawingColor={drawingColor}
-                setDrawingColor={setDrawingColor}
-                drawingThickness={drawingThickness}
-                setDrawingThickness={setDrawingThickness}
-                onSave={handleSave}
-              />
-            </div>
-          )}
-          <div
-            className="relative"
-            style={{
-              zoom: scaleFactor,
+      <div className="relative flex min-h-0 flex-1">
+        {!isViewing && (
+          <ToolRail
+            tool={tool}
+            onTool={(t) => {
+              setTool(t);
+              if (t !== "select") clearSelection();
             }}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={handleToolbarShapeDrop}
-          >
-            {tabs?.map((tab, i) => {
-              return (
-                <PlanTab
-                  key={tab.id}
-                  ref={tab.ref}
-                  height={canvasHeight}
-                  width={canvasWidth}
-                  isActive={i === activeTab}
-                  backgroundSrc={tab.backgroundSrc}
-                  selectedId={selectedId}
-                  selectedIds={selectedIds}
-                  groupKey={groupKey}
-                  setSelectedId={(id) => handleShapeClick(id ?? "")}
-                  setSelectedIds={setSelectedIds}
-                  shapes={tab?.shapes}
-                  handleChange={handleChange}
-                  onGroupTransform={handleGroupTransform}
-                  handleContextMenu={handleContextMenu}
-                  drawingMode={drawingMode}
-                  onAddLine={handleAddLine}
-                  drawingColor={drawingColor}
-                  drawingThickness={drawingThickness}
-                />
-              );
-            })}
-            {contextMenu && (
+            shapeKind={shapeKind}
+            onShapeKind={setShapeKind}
+            drawColor={drawColor}
+            onDrawColor={setDrawColor}
+            drawThickness={drawThickness}
+            onDrawThickness={setDrawThickness}
+            drawerOpen={drawerOpen}
+            onToggleDrawer={() => setDrawerOpen((o) => !o)}
+          />
+        )}
+        {!isViewing && drawerOpen && (
+          <AssetDrawer
+            boss={boss}
+            bossName={tab.boss}
+            onAdd={addAsset}
+            onClose={() => setDrawerOpen(false)}
+          />
+        )}
+
+        <main className="flex min-w-0 flex-1 flex-col bg-[#060b18]">
+          <div ref={areaRef} className="relative min-h-0 flex-1 p-4">
+            <div className="absolute inset-4 flex items-center justify-center">
               <div
-                className="absolute bg-white border border-gray-300 rounded shadow-lg z-50"
-                style={{
-                  left: `${contextMenu.x}px`,
-                  top: `${contextMenu.y}px`,
+                className="relative rounded-lg shadow-2xl shadow-black/60 ring-1 ring-slate-800"
+                style={{ width: frameW, height: frameH }}
+                onDragOver={onFrameDragOver}
+                onDrop={onFrameDrop}
+                onMouseMove={(e) => {
+                  pointerRef.current = toCanvas(e.clientX, e.clientY, e.currentTarget);
                 }}
-                onContextMenu={(e) => e.preventDefault()}
+                onMouseLeave={() => {
+                  pointerRef.current = null;
+                }}
               >
-                <div className="py-1">
-                  {contextMenu.shapeId ? (
-                    // Show lock/unlock for shapes
-                    <>
-                      {tabs[activeTab]?.shapes.find(
-                        (s) => s.id === contextMenu.shapeId,
-                      )?.locked ? (
-                        <button
-                          className="w-full px-4 py-2 text-left hover:bg-gray-100 flex items-center gap-2 text-gray-800"
-                          onClick={handleUnlockShape}
-                        >
-                          Unlock
-                        </button>
-                      ) : (
-                        <button
-                          className="w-full px-4 py-2 text-left hover:bg-gray-100 flex items-center gap-2 text-gray-800"
-                          onClick={handleLockShape}
-                        >
-                          Lock
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    // Show add shape options for empty space
-                    <>
-                      <button
-                        className="w-full px-4 py-2 text-left hover:bg-gray-100 flex items-center gap-2 text-gray-800"
-                        onClick={() => handleAddShape("rect")}
-                      >
-                        <Square size={16} />
-                        Add Rectangle
-                      </button>
-                      <button
-                        className="w-full px-4 py-2 text-left hover:bg-gray-100 flex items-center gap-2 text-gray-800"
-                        onClick={() => handleAddShape("circle")}
-                      >
-                        <CircleIcon size={16} />
-                        Add Circle
-                      </button>
-                    </>
-                  )}
+                <div className="overflow-hidden rounded-lg" style={{ zoom }}>
+                  <CanvasZoomContext.Provider value={zoom}>
+                    {tabs.map((t, i) => (
+                      <PlanTab
+                        key={t.id}
+                        ref={stageRef(t.id)}
+                        width={CANVAS_WIDTH}
+                        height={CANVAS_HEIGHT}
+                        isActive={i === active}
+                        backgroundSrc={t.backgroundSrc}
+                        shapes={t.shapes}
+                        groupKey={0}
+                        selectedId={isViewing || i !== active ? null : selectedId}
+                        selectedIds={isViewing || i !== active ? [] : selectedIds}
+                        setSelectedId={isViewing ? () => {} : handleShapeClick}
+                        setSelectedIds={isViewing ? () => {} : setSelectedIds}
+                        handleChange={isViewing ? () => {} : handleChange}
+                        onGroupTransform={isViewing ? () => {} : handleGroupTransform}
+                        handleContextMenu={handleContextMenu}
+                        drawingMode={!isViewing && tool === "draw"}
+                        onAddLine={(line) => setShapes((s) => [...s, { ...line, id: uuid() }])}
+                        drawingColor={drawColor}
+                        drawingThickness={drawThickness}
+                      />
+                    ))}
+                  </CanvasZoomContext.Provider>
                 </div>
-              </div>
-            )}
-          </div>
-          {!isViewing && (
-            <div className="w-64 pl-4 flex flex-col gap-4">
-              {/* Properties Panel */}
-              <PropertiesPanel
-                selectedShape={
-                  selectedId
-                    ? tabs[activeTab]?.shapes.find(
-                        (s) => s.id === selectedId,
-                      ) || null
-                    : selectedIds.length === 1
-                      ? tabs[activeTab]?.shapes.find(
-                          (s) => s.id === selectedIds[0],
-                        ) || null
-                      : null
-                }
-                onUpdate={handlePropertyUpdate}
-              />
 
-              {/* Encounter Icons */}
-              <div className="flex-1 bg-gradient-to-b from-slate-900 to-slate-800 rounded-lg shadow-xl border border-slate-700 p-3 overflow-y-auto max-h-[400px]">
-                <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wide border-b border-slate-700 pb-1 mb-2">
-                  Encounter Icons
-                </h3>
-                {currentBoss && (
-                  <div className="flex flex-col gap-3">
-                    {/* NPC Icons Section */}
-                    {currentBoss.npcIcons &&
-                      currentBoss.npcIcons.length > 0 && (
-                        <div>
-                          <h4 className="text-xs font-medium text-slate-400 mb-2">
-                            NPCs
-                          </h4>
-                          <div className="grid grid-cols-4 gap-2">
-                            {currentBoss.npcIcons.map((icon, index) => (
-                              <div
-                                key={index}
-                                className="relative group flex items-center justify-center p-2 bg-slate-800/50 rounded-lg hover:bg-slate-700/50 transition-colors cursor-pointer"
-                                draggable
-                                onDragStart={() => {
-                                  setDragEl("img");
-                                  setDragSrc(icon.iconSrc);
-                                  setIsNpcDrag(true);
-                                }}
-                                onDragEnd={() => {
-                                  setIsNpcDrag(false);
-                                }}
-                              >
-                                <img
-                                  src={icon.iconSrc}
-                                  alt={icon.name}
-                                  className="w-12 h-12 object-contain"
-                                />
-                                {/* Tooltip */}
-                                <div className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 px-2 py-1 bg-slate-900 text-slate-200 text-xs rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-10">
-                                  {icon.name}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                {placing && (
+                  <div
+                    className="absolute inset-0 z-10 cursor-crosshair rounded-lg"
+                    onClick={onPlace}
+                    aria-hidden="true"
+                  />
+                )}
 
-                    {/* Spell Icons Section */}
-                    {currentBoss.spellIcons &&
-                      currentBoss.spellIcons.length > 0 && (
-                        <div>
-                          <h4 className="text-xs font-medium text-slate-400 mb-2">
-                            Spells
-                          </h4>
-                          <div className="grid grid-cols-4 gap-2">
-                            {currentBoss.spellIcons.map((icon, index) => (
-                              <div
-                                key={index}
-                                className="relative group flex items-center justify-center p-2 bg-slate-800/50 rounded-lg hover:bg-slate-700/50 transition-colors cursor-pointer"
-                                draggable
-                                onDragStart={() => {
-                                  setDragEl("img");
-                                  setDragSrc(icon.iconSrc);
-                                  setIsNpcDrag(false);
-                                }}
-                              >
-                                <img
-                                  src={icon.iconSrc}
-                                  alt={icon.name}
-                                  className="w-12 h-12 object-contain"
-                                />
-                                {/* Tooltip */}
-                                <div className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 px-2 py-1 bg-slate-900 text-slate-200 text-xs rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-10">
-                                  {icon.name}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                {box && !menu && (
+                  <SelectionBar
+                    box={box}
+                    frameWidth={frameW}
+                    color={selectionColor}
+                    onColor={applyColor}
+                    locked={allLocked}
+                    onFront={() => arrange("front")}
+                    onBack={() => arrange("back")}
+                    onLock={toggleLock}
+                    onDuplicate={duplicate}
+                    onDelete={remove}
+                    onMore={() =>
+                      setMenu({
+                        x: box.x + box.width / 2,
+                        y: box.y + box.height + 12,
+                        canvasX: (box.x + box.width / 2) / zoom,
+                        canvasY: (box.y + box.height / 2) / zoom,
+                        onShape: true,
+                      })
+                    }
+                  />
+                )}
+
+                {menu && (
+                  <ContextMenu
+                    x={menu.x}
+                    y={menu.y}
+                    frameWidth={frameW}
+                    frameHeight={frameH}
+                    items={menuItems}
+                    onClose={() => setMenu(null)}
+                  />
+                )}
+
+                {hint && (
+                  <div className="pointer-events-none absolute bottom-3 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-slate-700 bg-slate-950/85 px-3.5 py-1.5 text-xs text-slate-200">
+                    {hint}
                   </div>
                 )}
               </div>
             </div>
-          )}
-        </div>
-      </Card>
+          </div>
+
+          <SlideStrip
+            tabs={tabs}
+            active={active}
+            thumbs={thumbs}
+            isViewing={isViewing}
+            onSelect={goToSlide}
+            onRename={renameSlide}
+            onMove={moveSlide}
+            onDuplicate={(i) => copySlide(i, true)}
+            onDelete={deleteSlide}
+            onAdd={() => copySlide(active, false)}
+          />
+        </main>
+
+        {showInspector && (
+          <Inspector
+            shapes={selectedShapes}
+            layer={{ index: firstSelectedIndex + 1, total: tab.shapes.length }}
+            onUpdate={(changes) =>
+              patchSelected(changes, `prop:${Object.keys(changes).join(",")}:${selectionKey}`)
+            }
+            onZOrder={arrange}
+            onLock={toggleLock}
+            onDuplicate={duplicate}
+            onDelete={remove}
+            onClose={() => setInspectorOverlay(false)}
+            overlayOpen={inspectorOverlay && selectedShapes.length > 0}
+          />
+        )}
+      </div>
+
+      {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} />}
     </div>
   );
 };

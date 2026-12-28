@@ -441,7 +441,7 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = ({
       {selectedImage &&
         createPortal(
           <div
-            className="fixed inset-0 z-9999 overflow-hidden bg-black/92 backdrop-blur-sm"
+            className="fixed inset-0 z-(--z-lightbox) overflow-hidden bg-black/92 backdrop-blur-sm"
             style={{ cursor: lbDragging ? "grabbing" : "grab" }}
             onMouseDown={handleLbMouseDown}
             onWheel={handleLbWheel}
