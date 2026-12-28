@@ -49,7 +49,7 @@ export const PrepToolbar: FC = () => {
     <>
       <div
         className="
-          fixed right-3 top-1/2 -translate-y-1/2 z-40
+          fixed right-3 top-1/2 -translate-y-1/2 z-(--z-floating)
           flex flex-col gap-3.5 p-2.5
           bg-gradient-to-b from-slate-900/90 to-slate-800/90
           backdrop-blur-md

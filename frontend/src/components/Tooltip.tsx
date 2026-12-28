@@ -68,7 +68,7 @@ const Tooltip: FC<TooltipProps> = ({ content, children, side = "right", wide = f
             top: pos.top,
             left: pos.left,
             transform: transforms[side],
-            zIndex: 9999,
+            zIndex: "var(--z-tooltip)",
           }}
           className={`pointer-events-none px-2 py-1 rounded-md text-xs font-medium ${wide ? "w-64 whitespace-normal" : "whitespace-nowrap"} ${bubbleStyle}`}
         >

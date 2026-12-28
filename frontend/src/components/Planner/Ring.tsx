@@ -1,6 +1,8 @@
 import { useEffect, useRef, type FC } from "react";
-import { Transformer, Ring as KonvaRing, Text as KonvaText } from "react-konva";
-import type { Shape } from "./Planner";
+import { Ring as KonvaRing, Text as KonvaText } from "react-konva";
+import type { Shape } from "./planTypes";
+import { bakeScale } from "./shapeUtils";
+import { ShapeTransformer } from "./ShapeTransformer";
 import { Transformer as TransformerType } from "konva/lib/shapes/Transformer";
 import Konva from "konva";
 
@@ -60,23 +62,17 @@ export const Ring: FC<RingProps> = ({
         onTransformEnd={() => {
           const node = shapeRef.current;
           if (!node) return;
-
-          const scaleX = node.scaleX();
-          const scaleY = node.scaleY();
-          const scale = Math.min(scaleX, scaleY);
-
+          const sx = node.scaleX();
+          const sy = node.scaleY();
           node.scaleX(1);
           node.scaleY(1);
-
-          onChange({
-            ...shapeProps,
-            x: node.x(),
-            y: node.y(),
-            rotation: node.rotation(),
-            radiusX: Math.max(5, outerRadius * scale),
-            ringWidth: Math.max(2, ringWidth * scale),
-            labelFontSize: Math.max(8, (shapeProps.labelFontSize || 14) * scale),
-          });
+          onChange(
+            bakeScale(
+              { ...shapeProps, x: node.x(), y: node.y(), rotation: node.rotation() },
+              sx,
+              sy,
+            ),
+          );
         }}
         onDragMove={(e) => {
           if (textRef.current) {
@@ -112,11 +108,7 @@ export const Ring: FC<RingProps> = ({
         onTap={(e) => { e.cancelBubble = true; }}
       />
       {isSelected && !shapeProps.locked && (
-        <Transformer
-          ref={trRef}
-          flipEnabled={false}
-          anchorSize={Math.max(3, Math.min(8, outerRadius * 2 / 10))}
-        />
+        <ShapeTransformer ref={trRef} minDim={2 * outerRadius} keepRatio cornersOnly />
       )}
     </>
   );

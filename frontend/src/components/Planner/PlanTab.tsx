@@ -1,6 +1,6 @@
 import { useRef, type FC, type RefObject, useState, useEffect, useMemo } from "react";
 import { Stage as StageType } from "konva/lib/Stage";
-import { Layer, Stage, Rect, Group, Transformer } from "react-konva";
+import { Layer, Stage, Rect, Group } from "react-konva";
 import type { KonvaEventObject, NodeConfig, Node } from "konva/lib/Node";
 import { Reactangle } from "./Rectangle";
 import { Circle } from "./Circle";
@@ -11,7 +11,9 @@ import { Image } from "./Image";
 import { Line } from "./Line";
 import { Text } from "./Text";
 import Konva from "konva";
-import type { Shape } from "./Planner";
+import type { Shape } from "./planTypes";
+import { normalizeShapes, TRANSFORMER_LAYER } from "./shapeUtils";
+import { ShapeTransformer } from "./ShapeTransformer";
 
 type PlanTabProps = {
   setSelectedId: (id: string | null) => void;
@@ -26,7 +28,7 @@ type PlanTabProps = {
   onGroupTransform: (selectedIds: string[], groupNode: Konva.Group) => void;
   backgroundSrc: string;
   isActive: boolean;
-  ref: RefObject<StageType | null>;
+  ref?: RefObject<StageType | null>;
   groupKey: number;
   drawingMode: boolean;
   onAddLine: (line: Shape) => void;
@@ -39,7 +41,7 @@ type PlanTabProps = {
 export const PlanTab: FC<PlanTabProps> = ({
   setSelectedId,
   setSelectedIds,
-  shapes,
+  shapes: rawShapes,
   handleContextMenu,
   handleChange,
   onGroupTransform,
@@ -69,22 +71,9 @@ export const PlanTab: FC<PlanTabProps> = ({
   const groupRef = useRef<Konva.Group>(null);
   const trRef = useRef<Konva.Transformer>(null);
 
-  const groupAnchorSize = useMemo(() => {
-    if (selectedIds.length === 0) return 8;
-    const selected = shapes.filter((s) => selectedIds.includes(s.id));
-    if (selected.length === 0) return 8;
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const s of selected) {
-      const halfW = (s.width ?? (s.radiusX != null ? s.radiusX * 2 : 40)) / 2;
-      const halfH = (s.height ?? (s.radiusY != null ? s.radiusY * 2 : halfW * 2)) / 2;
-      minX = Math.min(minX, (s.x ?? 0) - halfW);
-      maxX = Math.max(maxX, (s.x ?? 0) + halfW);
-      minY = Math.min(minY, (s.y ?? 0) - halfH);
-      maxY = Math.max(maxY, (s.y ?? 0) + halfH);
-    }
-    const minDim = Math.min(maxX - minX, maxY - minY);
-    return Math.max(3, Math.min(8, minDim / 10));
-  }, [selectedIds, shapes]);
+  // Repairs plans saved with a leftover scaleX/scaleY (see bakeScale) so they
+  // render, and are edited, at a stable size.
+  const shapes = useMemo(() => normalizeShapes(rawShapes), [rawShapes]);
 
   // Attach transformer to group when selection changes
   useEffect(() => {
@@ -96,16 +85,6 @@ export const PlanTab: FC<PlanTabProps> = ({
       trRef.current?.getLayer()?.batchDraw();
     }
   }, [selectedIds, shapes]);
-
-  const getIsSelected = (id: string) => {
-    if (!selectedId && selectedIds.length === 0) {
-      return false;
-    }
-    if (id === selectedId || selectedIds.find((s) => s === id)) {
-      return true;
-    }
-    return false;
-  };
 
   const isShapeLocked = (id: string) => {
     const shape = shapes.find((s) => s.id === id);
@@ -135,10 +114,10 @@ export const PlanTab: FC<PlanTabProps> = ({
     }
 
     const commonProps = {
-      key: shape.id,
-      // Don't allow individual selection when shape is in group or locked
-      onSelect:
-        inGroup || shape.locked ? () => {} : () => setSelectedId(shape.id),
+      // No individual selection while a shape is part of a multi-select group
+      // Locked shapes can still be selected (so they can be unlocked); they
+      // just can't be moved or resized.
+      onSelect: inGroup ? () => {} : () => setSelectedId(shape.id),
       onChange: handleChange,
       isSelected,
       shapeProps: modifiedShapeProps,
@@ -146,21 +125,23 @@ export const PlanTab: FC<PlanTabProps> = ({
 
     switch (shape.type) {
       case "rect":
-        return <Reactangle {...commonProps} />;
+        return <Reactangle key={shape.id} {...commonProps} />;
       case "circle":
-        return <Circle {...commonProps} />;
+        return <Circle key={shape.id} {...commonProps} />;
       case "triangle":
-        return <Triangle {...commonProps} />;
+        return <Triangle key={shape.id} {...commonProps} />;
       case "right triangle":
-        return <RightTriangle {...commonProps} />;
+        return <RightTriangle key={shape.id} {...commonProps} />;
       case "ring":
-        return <Ring {...commonProps} />;
+        return <Ring key={shape.id} {...commonProps} />;
       case "img":
-        return shape.src ? <Image {...commonProps} src={shape.src} /> : null;
+        return shape.src ? (
+          <Image key={shape.id} {...commonProps} src={shape.src} />
+        ) : null;
       case "line":
-        return <Line {...commonProps} />;
+        return <Line key={shape.id} {...commonProps} />;
       case "text":
-        return <Text {...commonProps} />;
+        return <Text key={shape.id} {...commonProps} />;
       default:
         return null;
     }
@@ -172,6 +153,7 @@ export const PlanTab: FC<PlanTabProps> = ({
   };
 
   const handleMouseDown = (e: KonvaEventObject<MouseEvent | TouchEvent>) => {
+    justCompletedDragSelection.current = false;
     // Drawing mode
     if (drawingMode) {
       isDrawing.current = true;
@@ -208,7 +190,7 @@ export const PlanTab: FC<PlanTabProps> = ({
     }
 
     const clickedOnEmpty =
-      e.target === ref.current || e.target.attrs.id === "background";
+      e.target === e.target.getStage() || e.target.attrs.id === "background";
 
     if (clickedOnEmpty) {
       // Don't   selection yet - just start the selection rectangle
@@ -280,19 +262,6 @@ export const PlanTab: FC<PlanTabProps> = ({
       height: Math.abs(selectionRect.y2 - selectionRect.y1),
     };
 
-    const selected: string[] = [];
-    shapeNodes.forEach((shapeNode) => {
-      const shapeBox = shapeNode.getClientRect();
-      const intersected = Konva.Util.haveIntersection(box, shapeBox);
-      setSelectedId(null);
-      if (intersected) {
-        const shapeId = shapeNode.id();
-        if (shapeId && shapeId !== "background" && !isShapeLocked(shapeId)) {
-          selected.push(shapeId);
-        }
-      }
-    });
-
     // Hide selection rectangle BEFORE updating state
     setSelectionRect({
       visible: false,
@@ -301,11 +270,31 @@ export const PlanTab: FC<PlanTabProps> = ({
       x2: 0,
       y2: 0,
     });
+    // Either way the selection is decided here, so the click that follows
+    // this mouseup must not change it again.
+    justCompletedDragSelection.current = true;
 
-    if (selected.length > 0) {
-      setSelectedIds(selected);
-      justCompletedDragSelection.current = true;
+    // A click (or a tiny accidental drag) on empty space: clear everything,
+    // whether one item or many were selected.
+    if (box.width < 4 && box.height < 4) {
+      setSelectedId(null);
+      setSelectedIds([]);
+      return;
     }
+
+    const selected: string[] = [];
+    shapeNodes.forEach((shapeNode) => {
+      const shapeBox = shapeNode.getClientRect();
+      if (!Konva.Util.haveIntersection(box, shapeBox)) return;
+      const shapeId = shapeNode.id();
+      if (shapeId && shapeId !== "background" && !isShapeLocked(shapeId)) {
+        selected.push(shapeId);
+      }
+    });
+
+    // Dragging a box over nothing also clears the selection.
+    setSelectedId(null);
+    setSelectedIds(selected);
   };
 
   return (
@@ -324,7 +313,7 @@ export const PlanTab: FC<PlanTabProps> = ({
         // Only clear selection on click if we're not dragging
         if (!selectionRect.visible) {
           const clickedOnEmpty =
-            e.target === ref.current || e.target.attrs.id === "background";
+            e.target === e.target.getStage() || e.target.attrs.id === "background";
           if (clickedOnEmpty) {
             setSelectedId(null);
             setSelectedIds([]);
@@ -364,15 +353,13 @@ export const PlanTab: FC<PlanTabProps> = ({
             isSelected={false}
           />
         )}
-        {/* Render unselected shapes */}
+        {/* Shapes paint in array order (last = front). A single-selected shape
+            stays at its real z-order — its transformer is portaled to the top
+            layer instead — so selecting never reorders or remounts it.
+            Multi-selected shapes live in the draggable group below. */}
         {shapes
-          .filter((shape) => !getIsSelected(shape.id))
-          .map((shape) => renderShape(shape, false))}
-        {/* Render single selected shape with its own transformer */}
-        {selectedId &&
-          shapes
-            .filter((shape) => shape.id === selectedId)
-            .map((shape) => renderShape(shape, true))}
+          .filter((shape) => !selectedIds.includes(shape.id))
+          .map((shape) => renderShape(shape, shape.id === selectedId))}
         {/* Render current line being drawn */}
         {currentLine && (
           <Line
@@ -411,9 +398,14 @@ export const PlanTab: FC<PlanTabProps> = ({
                 .filter((shape) => selectedIds.includes(shape.id))
                 .map((shape) => renderShape(shape, false, true))}
             </Group>
-            <Transformer ref={trRef} anchorSize={groupAnchorSize} />
+            {/* Corner-only + keepRatio: group scaling is uniform, which is
+                what lets handleGroupTransform bake it into each shape exactly
+                (non-uniform scale of a rotated shape would need a skew). */}
+            <ShapeTransformer ref={trRef} cornersOnly keepRatio />
           </>
         )}
+        {/* Single-shape transformers are portaled in here (ShapeTransformer). */}
+        <Group name={TRANSFORMER_LAYER} />
         <Rect
           x={Math.min(selectionRect.x1, selectionRect.x2)}
           y={Math.min(selectionRect.y1, selectionRect.y2)}

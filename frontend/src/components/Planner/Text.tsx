@@ -1,6 +1,8 @@
 import { useEffect, useRef, type FC, useState } from "react";
-import { Text as KonvaText, Transformer } from "react-konva";
-import type { Shape } from "./Planner";
+import { Text as KonvaText } from "react-konva";
+import type { Shape } from "./planTypes";
+import { bakeScale } from "./shapeUtils";
+import { ShapeTransformer } from "./ShapeTransformer";
 import { Transformer as TransformerType } from "konva/lib/shapes/Transformer";
 import Konva from "konva";
 import { Html } from "react-konva-utils";
@@ -120,24 +122,17 @@ export const Text: FC<TextProps> = ({
           onTransformEnd={() => {
             const node = textRef.current;
             if (!node) return;
-
-            const scaleX = node.scaleX();
-            const scaleY = node.scaleY();
-
-            // Update font size based on scale
-            const newFontSize = (shapeProps.fontSize || 24) * Math.max(scaleX, scaleY);
-
-            // Reset scale to 1
+            const sx = node.scaleX();
+            const sy = node.scaleY();
             node.scaleX(1);
             node.scaleY(1);
-
-            onChange({
-              ...shapeProps,
-              x: node.x(),
-              y: node.y(),
-              rotation: node.rotation(),
-              fontSize: newFontSize,
-            });
+            onChange(
+              bakeScale(
+                { ...shapeProps, x: node.x(), y: node.y(), rotation: node.rotation() },
+                sx,
+                sy,
+              ),
+            );
           }}
           onDragEnd={(e) => {
             onChange({
@@ -183,12 +178,8 @@ export const Text: FC<TextProps> = ({
           />
         </Html>
       )}
-      {isSelected && !isEditing && (
-        <Transformer
-          ref={trRef}
-          flipEnabled={false}
-          anchorSize={Math.max(3, Math.min(8, (shapeProps.fontSize || 24) / 3))}
-        />
+      {isSelected && !isEditing && !shapeProps.locked && (
+        <ShapeTransformer ref={trRef} minDim={shapeProps.fontSize || 24} />
       )}
     </>
   );

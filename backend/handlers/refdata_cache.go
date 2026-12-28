@@ -3,98 +3,108 @@ package handlers
 import (
 	"krankenprep/database"
 	"krankenprep/models"
+	"log"
 	"sort"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 )
 
 // Backs GetClasses/GetServers/GetRegions/GetExpansions — reference data that
-// only ever changes via a seed-file edit + redeploy, never at runtime, but
-// gets queried on nearly every page load across the app. No TTL/invalidation
-// logic needed: a fresh deploy means a fresh process means an empty cache,
-// so "cache forever within this process's lifetime" is already correct, not
-// a simplification that risks staleness.
+// is queried on nearly every page load but changes rarely.
 //
-// Deliberately NOT sync.Once — if the very first fetch hits a transient
-// error (e.g. a momentary blip talking to Neon during a cold start),
-// sync.Once would mark itself "done" regardless and permanently cache
-// nothing for that container's entire lifetime. Double-checked locking
-// means a failed fetch just gets retried on the next request instead.
+// Each entry is cached in-process with a TTL rather than "forever": some of
+// this data (notably Boss.AssignmentMap, loaded via expansions) is edited
+// directly in the database without a redeploy. Production also runs several
+// container instances, each with its own memory, so an explicit "bust the
+// cache" endpoint couldn't reliably reach all of them — a TTL bounds
+// staleness on every instance without any coordination.
+//
+// If a refresh fails (e.g. a transient blip talking to the DB) and a previous
+// value exists, the stale value keeps being served and the refresh is retried
+// on the next request. If nothing has ever loaded, the error is returned.
 
-var (
-	classesMu    sync.RWMutex
-	classesCache []models.Class
-
-	serversMu    sync.RWMutex
-	serversCache []models.Server
-
-	expansionsMu    sync.RWMutex
-	expansionsCache []models.Expansion
+const (
+	// Short: assignment maps live here and are edited at runtime.
+	expansionsTTL = 1 * time.Minute
+	// Only change via seed data, but no reason to require a restart either.
+	classesTTL = 10 * time.Minute
+	serversTTL = 10 * time.Minute
 )
 
-func getCachedClasses() ([]models.Class, error) {
-	classesMu.RLock()
-	cached := classesCache
-	classesMu.RUnlock()
-	if cached != nil {
-		return cached, nil
+type ttlCache[T any] struct {
+	name  string
+	ttl   time.Duration
+	fetch func() (T, error)
+
+	mu        sync.RWMutex
+	value     T
+	loaded    bool
+	fetchedAt time.Time
+}
+
+func newTTLCache[T any](name string, ttl time.Duration, fetch func() (T, error)) *ttlCache[T] {
+	return &ttlCache[T]{name: name, ttl: ttl, fetch: fetch}
+}
+
+func (c *ttlCache[T]) get() (T, error) {
+	c.mu.RLock()
+	if c.loaded && time.Since(c.fetchedAt) < c.ttl {
+		v := c.value
+		c.mu.RUnlock()
+		return v, nil
+	}
+	c.mu.RUnlock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Re-check: another request may have refreshed while we waited.
+	if c.loaded && time.Since(c.fetchedAt) < c.ttl {
+		return c.value, nil
 	}
 
-	classesMu.Lock()
-	defer classesMu.Unlock()
-	if classesCache == nil { // re-check: another request may have won the race
+	fresh, err := c.fetch()
+	if err != nil {
+		if c.loaded {
+			log.Printf("refdata cache %q: refresh failed, serving stale value: %v", c.name, err)
+			return c.value, nil
+		}
+		var zero T
+		return zero, err
+	}
+	c.value = fresh
+	c.loaded = true
+	c.fetchedAt = time.Now()
+	return fresh, nil
+}
+
+var (
+	classesCache = newTTLCache("classes", classesTTL, func() ([]models.Class, error) {
 		var fresh []models.Class
-		if err := database.DB.Preload("Specializations").Order("name ASC").Find(&fresh).Error; err != nil {
-			return nil, err
-		}
-		classesCache = fresh
-	}
-	return classesCache, nil
-}
+		err := database.DB.Preload("Specializations").Order("name ASC").Find(&fresh).Error
+		return fresh, err
+	})
 
-func getCachedServers() ([]models.Server, error) {
-	serversMu.RLock()
-	cached := serversCache
-	serversMu.RUnlock()
-	if cached != nil {
-		return cached, nil
-	}
-
-	serversMu.Lock()
-	defer serversMu.Unlock()
-	if serversCache == nil {
+	serversCache = newTTLCache("servers", serversTTL, func() ([]models.Server, error) {
 		var fresh []models.Server
-		if err := database.DB.Model(&models.Server{}).Order("name ASC").Find(&fresh).Error; err != nil {
-			return nil, err
-		}
-		serversCache = fresh
-	}
-	return serversCache, nil
-}
+		err := database.DB.Model(&models.Server{}).Order("name ASC").Find(&fresh).Error
+		return fresh, err
+	})
 
-func getCachedExpansions() ([]models.Expansion, error) {
-	expansionsMu.RLock()
-	cached := expansionsCache
-	expansionsMu.RUnlock()
-	if cached != nil {
-		return cached, nil
-	}
-
-	expansionsMu.Lock()
-	defer expansionsMu.Unlock()
-	if expansionsCache == nil {
+	expansionsCache = newTTLCache("expansions", expansionsTTL, func() ([]models.Expansion, error) {
 		var fresh []models.Expansion
-		if err := database.DB.Preload("Seasons", func(db *gorm.DB) *gorm.DB {
+		err := database.DB.Preload("Seasons", func(db *gorm.DB) *gorm.DB {
 			return db.Order("seasons.order DESC")
 		}).Preload("Seasons.Raids").Preload("Seasons.Raids.Bosses").
-			Where("expansions.is_current = ?", true).Find(&fresh).Error; err != nil {
-			return nil, err
-		}
-		expansionsCache = fresh
-	}
-	return expansionsCache, nil
-}
+			Where("expansions.is_current = ?", true).Find(&fresh).Error
+		return fresh, err
+	})
+)
+
+func getCachedClasses() ([]models.Class, error)        { return classesCache.get() }
+func getCachedServers() ([]models.Server, error)       { return serversCache.get() }
+func getCachedExpansions() ([]models.Expansion, error) { return expansionsCache.get() }
 
 // distinctRegions derives the region list from the same cached servers data
 // GetServers already uses, rather than a separate cache+query — keeps the

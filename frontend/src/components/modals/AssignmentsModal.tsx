@@ -571,7 +571,7 @@ export const AssignmentsModal: FC<AssignmentsModalProps> = ({
       {isOpen &&
         hasNewerNote &&
         createPortal(
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-60 flex items-center gap-3 px-4 py-3 rounded-xl border shadow-2xl backdrop-blur-sm bg-slate-900/95 border-cyan-500/40 animate-in fade-in slide-in-from-bottom-2 duration-200">
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-(--z-popover) flex items-center gap-3 px-4 py-3 rounded-xl border shadow-2xl backdrop-blur-sm bg-slate-900/95 border-cyan-500/40 animate-in fade-in slide-in-from-bottom-2 duration-200">
             <Info className="w-4 h-4 text-cyan-400 shrink-0" />
             <span className="text-sm font-montserrat text-slate-200">
               Assignments have been updated.

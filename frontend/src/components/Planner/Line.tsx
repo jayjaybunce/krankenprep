@@ -1,6 +1,8 @@
 import { useEffect, useRef, type FC } from "react";
-import { Line as KonvaLine, Transformer } from "react-konva";
-import type { Shape } from "./Planner";
+import { Line as KonvaLine } from "react-konva";
+import type { Shape } from "./planTypes";
+import { bakeScale } from "./shapeUtils";
+import { ShapeTransformer } from "./ShapeTransformer";
 import { Transformer as TransformerType } from "konva/lib/shapes/Transformer";
 import Konva from "konva";
 
@@ -25,6 +27,15 @@ export const Line: FC<LineProps> = ({
       trRef.current.nodes([shapeRef.current]);
     }
   }, [isSelected]);
+
+  const pts = shapeProps.points || [];
+  const xs = pts.filter((_, i) => i % 2 === 0);
+  const ys = pts.filter((_, i) => i % 2 === 1);
+  // Lines are thin, so the longer side is the meaningful "size" here.
+  const lineMaxDim =
+    pts.length < 4
+      ? 40
+      : Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
 
   return (
     <>
@@ -51,21 +62,17 @@ export const Line: FC<LineProps> = ({
         onTransformEnd={() => {
           const node = shapeRef.current;
           if (!node) return;
-
-          const scaleX = node.scaleX();
-          const scaleY = node.scaleY();
-
+          const sx = node.scaleX();
+          const sy = node.scaleY();
           node.scaleX(1);
           node.scaleY(1);
-
-          onChange({
-            ...shapeProps,
-            x: node.x(),
-            y: node.y(),
-            rotation: node.rotation(),
-            scaleX: scaleX,
-            scaleY: scaleY,
-          });
+          onChange(
+            bakeScale(
+              { ...shapeProps, x: node.x(), y: node.y(), rotation: node.rotation() },
+              sx,
+              sy,
+            ),
+          );
         }}
         onDragEnd={(e) => {
           onChange({
@@ -76,18 +83,7 @@ export const Line: FC<LineProps> = ({
         }}
       />
       {isSelected && !shapeProps.locked && (
-        <Transformer
-          ref={trRef}
-          flipEnabled={false}
-          anchorSize={(() => {
-            const pts = shapeProps.points || [];
-            if (pts.length < 4) return 8;
-            const xs = pts.filter((_, i) => i % 2 === 0);
-            const ys = pts.filter((_, i) => i % 2 === 1);
-            const maxDim = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-            return Math.max(3, Math.min(8, maxDim / 10));
-          })()}
-        />
+        <ShapeTransformer ref={trRef} minDim={lineMaxDim} />
       )}
     </>
   );

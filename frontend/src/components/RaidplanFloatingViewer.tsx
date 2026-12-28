@@ -164,7 +164,7 @@ export const RaidplanFloatingViewer: FC<RaidplanFloatingViewerProps> = ({
       <button
         onClick={() => setOpen((o) => !o)}
         style={{ fontFamily: noteTheme.fonts.body }}
-        className={`fixed bottom-6 right-6 z-40 flex items-center gap-2 pl-3 pr-4 py-2.5 rounded-full text-sm font-semibold shadow-xl transition-all duration-200 border ${
+        className={`fixed bottom-6 right-6 z-(--z-floating) flex items-center gap-2 pl-3 pr-4 py-2.5 rounded-full text-sm font-semibold shadow-xl transition-all duration-200 border ${
           open
             ? "bg-(--nt-link)/20 border-(--nt-link) text-(--nt-link)"
             : "bg-(--nt-card-bg) border-(--nt-card-border) text-(--nt-muted) hover:text-(--nt-body)"
@@ -182,7 +182,7 @@ export const RaidplanFloatingViewer: FC<RaidplanFloatingViewerProps> = ({
             width: rect.width,
             height: rect.height,
           }}
-          className={`fixed z-40 flex flex-col ${noteTheme.card.radius} ${noteTheme.card.shadow} overflow-hidden border bg-(--nt-card-bg) border-(--nt-card-border)`}
+          className={`fixed z-(--z-floating) flex flex-col ${noteTheme.card.radius} ${noteTheme.card.shadow} overflow-hidden border bg-(--nt-card-bg) border-(--nt-card-border)`}
         >
           {/* Title bar / drag handle */}
           <div

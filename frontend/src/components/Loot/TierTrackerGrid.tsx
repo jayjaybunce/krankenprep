@@ -133,7 +133,7 @@ const TierSourceSelect: FC<{
         createPortal(
           <div
             ref={menuRef}
-            className={`fixed z-50 rounded-lg border overflow-hidden shadow-xl ${
+            className={`fixed z-(--z-popover) rounded-lg border overflow-hidden shadow-xl ${
               colorMode === "dark" ? "border-slate-700" : "border-slate-200"
             }`}
             style={{ top: menuPosition.top, left: menuPosition.left, minWidth: menuPosition.width }}

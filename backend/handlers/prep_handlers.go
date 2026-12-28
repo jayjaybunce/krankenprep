@@ -615,6 +615,7 @@ type UpdateRaidplanPayload struct {
 	Content    datatypes.JSON `json:"content"`
 	UserID     uint           `json:"user_id"`
 	Boss       string         `json:"boss"`
+	Raid       string         `json:"raid"`
 }
 
 func UpdateRaidplan(c *gin.Context) {
@@ -658,6 +659,11 @@ func UpdateRaidplan(c *gin.Context) {
 		"name":    payload.Name,
 		"content": payload.Content,
 		"boss":    payload.Boss,
+	}
+	// Only overwrite raid when the client sent one, so an older client that
+	// omits it can't blank the stored value.
+	if payload.Raid != "" {
+		updates["raid"] = payload.Raid
 	}
 
 	if err := db.Model(&raidPlan).Updates(updates).Error; err != nil {
