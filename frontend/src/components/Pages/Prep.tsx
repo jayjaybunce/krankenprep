@@ -224,10 +224,10 @@ const BossDisplay: FC<{ route: PrepRoute }> = ({ route }) => {
     showAssignments ? 20000 : false,
   );
 
-  const { mutate: createSection } = useCreateSection(bossId, team?.id?.toString());
+  const { mutate: createSection } = useCreateSection(bossId, team?.team_id?.toString());
   const { mutate: updateSection } = useUpdateSection(bossId, team?.team_id?.toString());
   const { mutate: deleteSection } = useDeleteSection(bossId, team?.team_id?.toString());
-  const { mutate: createNote } = useCreateNote(bossId, team?.id?.toString());
+  const { mutate: createNote } = useCreateNote(bossId, team?.team_id?.toString());
   const { mutate: updateNote } = useUpdateNote(bossId, team?.team_id?.toString());
   const { mutate: deleteNote } = useDeleteNote(bossId, team?.team_id?.toString());
 
