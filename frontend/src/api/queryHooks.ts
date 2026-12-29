@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useDebounce, useKpApi } from "../hooks"
 import type { Region } from "../types/api/region"
 import type { Server } from "../types/api/server"
@@ -142,6 +142,8 @@ export type Team = {
         server: string,
         region: string,
         rio_url: string,
+        // Warcraft Logs team tag whose reports count (0 = all reports).
+        wcl_guild_tag_id?: number,
         wowaudit_integration: boolean,
         wowaudit_data_synced_at: string,
         wowaudit_url: string,
@@ -758,3 +760,215 @@ export const useSearchIcons = (query: string) => {
 
 
 
+
+// ── Guild progression overview ──────────────────────────────────────────
+
+export type ProgressionDifficulty = "normal" | "heroic" | "mythic"
+
+export type RankTriple = {
+    world: number | null
+    region: number | null
+    realm: number | null
+}
+
+export type ProgressionBoss = {
+    id: number
+    name: string
+    short_name: string
+    icon_img_url: string
+    // ISO time of the first kill on each difficulty, null if not killed.
+    kills: Record<ProgressionDifficulty, string | null>
+    // Pull stats from synced Warcraft Logs reports (heroic and mythic only).
+    pulls?: Partial<Record<"heroic" | "mythic", PullStats>>
+    // Warcraft Logs first-kill ranks. A null rank means outside the first
+    // 1000 guilds of that list (Warcraft Logs serves no further).
+    kill_ranks?: Partial<Record<"heroic" | "mythic", KillRank>>
+}
+
+export type KillRank = {
+    world: number | null
+    region: number | null
+    realm: number | null
+}
+
+export type PullStats = {
+    pulls: number
+    kills: number
+    // Pull number of the first kill; null while unkilled.
+    pulls_to_kill: number | null
+    first_kill_at: string | null
+    // Lowest boss % remaining among wipes before the first kill.
+    best_percent: number | null
+    best_phase: number
+    best_phase_name: string
+    best_is_intermission: boolean
+    time_spent_seconds: number
+    last_pull_at: string
+}
+
+export type PullSyncStatus = {
+    status: "never" | "syncing" | "ok" | "failed"
+    last_synced_at: string | null
+}
+
+export type ProgressionRaid = {
+    id: number
+    name: string
+    splash_img_url: string
+    bosses: ProgressionBoss[]
+    killed: Partial<Record<ProgressionDifficulty, number>>
+}
+
+export type TeamProgression = {
+    status: "ok" | "not_configured"
+    guild?: {
+        name: string
+        realm: string
+        region: string
+        raiderio_url: string
+        wcl_url?: string
+    }
+    season_id: number
+    season_name: string
+    raids: ProgressionRaid[]
+    raiderio_rankings: {
+        label: string
+        difficulties: Partial<Record<ProgressionDifficulty, RankTriple>>
+    }[]
+    wcl_rankings: {
+        label: string
+        progress: RankTriple | null
+        speed: RankTriple | null
+    }[]
+    warnings: string[]
+    fetched_at: string
+    pull_sync?: PullSyncStatus
+}
+
+const fetchProgression = async (url: string, headers: Headers) => {
+    const res = await fetch(url, { method: "GET", headers })
+    if (!res.ok) throw new Error("Couldn't load progression")
+    return (await res.json()) as TeamProgression
+}
+
+export const useTeamProgression = (teamId: number) => {
+    const { url, headers, enabled } = useKpApi(`/teams/${teamId}/progression`)
+    return useQuery({
+        queryKey: ["team_progression", teamId],
+        enabled: enabled && teamId > 0,
+        // The server caches for ~15 minutes; no point refetching sooner.
+        staleTime: 5 * 60 * 1000,
+        // While the server is syncing pulls from Warcraft Logs, check back
+        // every few seconds so new numbers show up when it's done.
+        refetchInterval: (query) =>
+            query.state.data?.pull_sync?.status === "syncing" ? 4000 : false,
+        queryFn: () => fetchProgression(url, headers),
+    })
+}
+
+// Asks the server to skip its cache (it still refuses more than one
+// refresh a minute per team) and swaps the result into the query cache.
+export const useRefreshTeamProgression = (teamId: number) => {
+    const queryClient = useQueryClient()
+    const { url, headers } = useKpApi(`/teams/${teamId}/progression`, ["refresh", "1"])
+    return useMutation({
+        mutationFn: () => fetchProgression(url, headers),
+        onSuccess: (data) => queryClient.setQueryData(["team_progression", teamId], data),
+    })
+}
+
+// ── Guild data settings (Raider.IO link, Warcraft Logs team tag) ─────────
+
+export type WCLGuildTag = { id: number; name: string }
+
+export const useTeamWCLTags = (teamId: number, enabled: boolean) => {
+    const { url, headers, enabled: authed } = useKpApi(`/teams/${teamId}/wcl/tags`)
+    return useQuery({
+        queryKey: ["team_wcl_tags", teamId],
+        enabled: authed && enabled && teamId > 0,
+        staleTime: 10 * 60 * 1000,
+        retry: false,
+        queryFn: async () => {
+            const res = await fetch(url, { method: "GET", headers })
+            if (!res.ok) throw new Error("Couldn't load Warcraft Logs team tags")
+            return (await res.json()) as { tags: WCLGuildTag[]; guild_found: boolean }
+        },
+    })
+}
+
+export const useUpdateTeamGuildLink = (teamId: number) => {
+    const queryClient = useQueryClient()
+    const { url, headers } = useKpApi(`/teams/${teamId}/guild-link`)
+    return useMutation({
+        mutationFn: async (payload: { rio_url: string; wcl_guild_tag_id: number }) => {
+            const res = await fetch(url, {
+                method: "PUT",
+                headers,
+                body: JSON.stringify(payload),
+            })
+            const body = await res.json().catch(() => ({}))
+            if (!res.ok) throw new Error(body.error ?? "Failed to save guild settings")
+            return body as { rio_url: string; wcl_guild_tag_id: number }
+        },
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ["team_progression", teamId] })
+            queryClient.invalidateQueries({ queryKey: ["team_wcl_tags", teamId] })
+        },
+    })
+}
+
+// ── Boss pull history ────────────────────────────────────────────────────
+
+export type BossPull = {
+    number: number
+    start_at: string
+    duration_seconds: number
+    kill: boolean
+    // Encounter % remaining when the pull ended (0 on a kill).
+    percent: number
+    phase: number
+    phase_name: string
+    is_intermission: boolean
+    item_level: number
+    size: number
+    wcl_url: string
+}
+
+export type BossNight = {
+    start_at: string
+    pulls: BossPull[]
+    kills: number
+    best_percent: number | null
+}
+
+export type BossPulls = {
+    boss: { id: number; name: string; icon_img_url: string; raid_name: string }
+    difficulty: "heroic" | "mythic"
+    summary: PullStats
+    nights: BossNight[]
+    pull_sync: PullSyncStatus
+}
+
+export const useTeamBossPulls = (
+    teamId: number,
+    bossId: number,
+    difficulty: "heroic" | "mythic",
+) => {
+    const { url, headers, enabled } = useKpApi(
+        `/teams/${teamId}/bosses/${bossId}/pulls`,
+        ["difficulty", difficulty],
+    )
+    return useQuery({
+        queryKey: ["team_boss_pulls", teamId, bossId, difficulty],
+        enabled: enabled && teamId > 0 && bossId > 0,
+        staleTime: 60 * 1000,
+        refetchInterval: (query) =>
+            query.state.data?.pull_sync?.status === "syncing" ? 5000 : false,
+        queryFn: async () => {
+            const res = await fetch(url, { method: "GET", headers })
+            if (res.status === 404) throw new Error("not_found")
+            if (!res.ok) throw new Error("Couldn't load pulls")
+            return (await res.json()) as BossPulls
+        },
+    })
+}

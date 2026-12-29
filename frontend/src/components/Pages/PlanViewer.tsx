@@ -22,6 +22,9 @@ type PlanViewerProps = {
   startingId?: string | null;
   onClose: () => void;
   onTabChange?: (tabId: string) => void;
+  // Hide the built-in close / open-in-new-tab buttons when the host
+  // (e.g. Prep's raidplan panel) provides its own.
+  showControls?: boolean;
 };
 
 const PlanViewer: FC<PlanViewerProps> = ({
@@ -30,6 +33,7 @@ const PlanViewer: FC<PlanViewerProps> = ({
   onClose,
   onTabChange,
   viewUrl,
+  showControls = true,
 }) => {
   // Saved content from any era: drops stored refs, repairs shapes, keeps ids.
   // Boss lookup isn't needed just to view, so no raid data is passed.
@@ -90,9 +94,19 @@ const PlanViewer: FC<PlanViewerProps> = ({
     // Use requestAnimationFrame to ensure DOM is ready
     const rafId = requestAnimationFrame(updateScale);
 
+    // Follow the container, not just the window: in Prep's side panel the
+    // available width changes when the panel opens/closes or the sidebar
+    // collapses, none of which fire a window resize.
+    const observer =
+      typeof ResizeObserver !== "undefined" && containerRef.current
+        ? new ResizeObserver(updateScale)
+        : null;
+    if (observer && containerRef.current) observer.observe(containerRef.current);
+
     window.addEventListener("resize", updateScale);
     return () => {
       window.removeEventListener("resize", updateScale);
+      observer?.disconnect();
       cancelAnimationFrame(rafId);
     };
   }, [baseW]);
@@ -106,13 +120,15 @@ const PlanViewer: FC<PlanViewerProps> = ({
         >
           <div className="flex flex-col gap-1">
             {/* Tabs Overlay - rendered after PlanTabs so it paints on top */}
-            <div className=" left-4 z-20 flex flex-row gap-2 items-center flex-wrap max-w-[calc(100%-2rem)]">
+            {/* Small screens: one compact row that scrolls sideways, so many
+                tabs don't wrap into a tall block above the plan. */}
+            <div className="z-20 flex flex-row gap-1.5 sm:gap-2 items-center flex-nowrap sm:flex-wrap overflow-x-auto sm:overflow-visible pb-1 sm:pb-0 sm:max-w-[calc(100%-2rem)]">
               {tabs &&
                 tabs.map((tab, index) => (
                   <div
                     key={tab.id}
                     className={`
-                            flex items-center gap-2 px-3 py-1 rounded-xl
+                            shrink-0 flex items-center gap-2 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-lg sm:rounded-xl
                             border transition-all duration-200 cursor-pointer
                             backdrop-blur-md shadow-lg
                             ${
@@ -123,7 +139,7 @@ const PlanViewer: FC<PlanViewerProps> = ({
                           `}
                     onClick={() => handleTabClick(index)}
                   >
-                    <span className="text-xl font-medium">{index + 1}</span>
+                    <span className="text-base sm:text-xl font-medium">{index + 1}</span>
                     {tab.name && (
                       <span className="text-sm font-medium max-w-48 truncate">
                         {tab.name}
@@ -131,6 +147,8 @@ const PlanViewer: FC<PlanViewerProps> = ({
                     )}
                   </div>
                 ))}
+              {showControls && (
+              <>
               <div
                 className={`
                         flex items-center gap-2 px-4 py-2 rounded-xl
@@ -162,6 +180,8 @@ const PlanViewer: FC<PlanViewerProps> = ({
                   <ExternalLink size={16} />
                 </div>
               </a>
+              </>
+              )}
             </div>
             {/* Canvas Area - View Only */}
             <div className="flex flex-row justify-center w-full">

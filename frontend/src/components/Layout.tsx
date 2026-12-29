@@ -10,6 +10,7 @@ import {
   X,
   Home,
   Gem,
+  Trophy,
 } from "lucide-react";
 import { useTeam, useTheme, useUser } from "../hooks";
 import { Descope, useSession } from "@descope/react-sdk";
@@ -173,6 +174,7 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
               { to: "/plans", icon: Calendar, label: "Plan" },
               { to: "/prep", icon: BookOpen, label: "Prep" },
               ...(team ? [{ to: "/loot", icon: Gem, label: "Loot" }] : []),
+              ...(team ? [{ to: "/progress", icon: Trophy, label: "Progress" }] : []),
               ...(team ? [{ to: "/team", icon: ShieldHalf, label: "Team" }] : []),
             ] as const
           ).map(({ to, icon: Icon, label }) => (
@@ -196,6 +198,7 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
               </span>
             </Link>
           ))}
+          {team && <DroptimizerUploadPopup placement="drawer" />}
         </div>
       </div>
 
@@ -353,16 +356,42 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
                 ) : (
                   <></>
                 )}
+                {team ? (
+                  <Tooltip content="Progress" side="right">
+                    <Link
+                      to="/progress"
+                      className={`w-full p-2 rounded-md bg-gradient-to-r transition-all duration-200 flex items-center justify-center gap-2 group ${
+                        location.pathname === "/progress"
+                          ? "from-cyan-900/80 to-blue-900/80 border-cyan-400/60 scale-[1.02] shadow-lg shadow-cyan-500/20"
+                          : "from-cyan-900/60 to-blue-900/60 border-cyan-500/20 hover:border-cyan-400/40 hover:from-cyan-800/60 hover:to-blue-800/60"
+                      } border`}
+                    >
+                      <Trophy
+                        className={`w-4 h-4 ${
+                          location.pathname === "/progress"
+                            ? "text-cyan-200"
+                            : "text-cyan-300 group-hover:text-cyan-200"
+                        }`}
+                      />
+                    </Link>
+                  </Tooltip>
+                ) : (
+                  <></>
+                )}
                 <BossSelectionV2 />
               </div>
             </div>
           </div>
+          {team && (
+            <div className="mt-auto pt-3 w-full">
+              <DroptimizerUploadPopup placement="sidebar" />
+            </div>
+          )}
         </div>
         <div className="flex-1 overflow-y-scroll dark:bg-neutral-950 bg-neutral-50 w-full pt-12 lg:pt-0">
           {children}
         </div>
       </div>
-      {team && <DroptimizerUploadPopup />}
     </>
   );
 };

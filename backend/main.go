@@ -79,6 +79,10 @@ func main() {
 		protected.GET("/expansions", handlers.GetExpansions)
 		protected.GET("/teams/bosses", handlers.GetTeamBosses)
 		protected.GET("/teams/:teamId", handlers.GetTeamById)
+		protected.GET("/teams/:teamId/progression", handlers.GetTeamProgression)
+		protected.GET("/teams/:teamId/wcl/tags", handlers.GetTeamWCLTags)
+		protected.GET("/teams/:teamId/bosses/:bossId/pulls", handlers.GetTeamBossPulls)
+		protected.PUT("/teams/:teamId/guild-link", handlers.UpdateTeamGuildLink)
 		protected.DELETE("/teams/:teamId/member/:roleId", handlers.DeleteMemberFromTeam)
 		protected.PUT("/teams/:teamId/member/:roleId", handlers.UpdateMemberRole)
 

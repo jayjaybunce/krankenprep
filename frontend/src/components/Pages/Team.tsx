@@ -27,6 +27,7 @@ import Button from "../Button";
 import { CreateInviteLinkModal } from "../modals/CreateInviteLinkModal";
 import { RosterTab } from "../Roster/RosterTab";
 import { TeamSetupChecklist } from "../Team/TeamSetupChecklist";
+import { GuildDataSettings } from "../Team/GuildDataSettings";
 import {
   useRevokeInviteLink,
   useSyncWowAuditWishlists,
@@ -478,6 +479,16 @@ const Team: FC = () => {
           <Alert type="danger" title="Something went wrong">
             {actionError}
           </Alert>
+        )}
+
+        {activeTab === "settings" && isUserAdmin && data && (
+          <GuildDataSettings
+            key={data.id}
+            teamId={data.id}
+            rioUrl={data.rio_url ?? ""}
+            wclGuildTagId={data.wcl_guild_tag_id ?? 0}
+            onSaved={() => refetch()}
+          />
         )}
 
         {/* Settings tab — WowAudit Integration */}

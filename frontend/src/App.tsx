@@ -16,6 +16,8 @@ import Plan from "./components/Pages/Plan";
 import RedeemInvite from "./components/Pages/RedeemInvite";
 import Team from "./components/Pages/Team";
 import { Loot } from "./components/Pages/Loot";
+import { Progression } from "./components/Pages/Progression";
+import { BossPulls } from "./components/Pages/BossPulls";
 import Profile from "./components/Pages/Profile";
 
 function App() {
@@ -48,6 +50,8 @@ function App() {
                         <Route path="/invite" element={<RedeemInvite />} />
                         <Route path="/team/*" element={<Team />} />
                         <Route path="/loot/*" element={<Loot />} />
+                        <Route path="/progress" element={<Progression />} />
+                        <Route path="/progress/boss/:bossId" element={<BossPulls />} />
                         <Route path="/profile" element={<Profile />} />
                       </Routes>
                     </Layout>

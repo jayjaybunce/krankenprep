@@ -1,5 +1,5 @@
 import type { CSSProperties, FC } from "react";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import type { Components } from "react-markdown";
@@ -145,12 +145,17 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = ({
   const theme = noteThemes[themeId];
   const isDark = colorMode === "dark";
   const palette = isDark ? theme.dark : theme.light;
-  const headingFont = { fontFamily: theme.fonts.heading };
   const bodyFont = { fontFamily: theme.fonts.body };
-  const spacingScale = theme.typography.spacingScale;
-  const margin = (el: Parameters<typeof marginStyle>[1]) => marginStyle(size, el, spacingScale);
-  const codeBlockPadY = `${noteMarginScale[size].codeBlock.mb! * spacingScale}rem`;
-  const codeBlockPadX = `${noteMarginScale[size].codeBlock.mb! * 2 * spacingScale}rem`;
+
+  // Stable (refs + state setters only), so it doesn't invalidate the
+  // components map below.
+  const openImage = useCallback((src: string, alt: string) => {
+    lbScaleRef.current = 1;
+    lbOffsetRef.current = { x: 0, y: 0 };
+    setLbScale(1);
+    setLbOffset({ x: 0, y: 0 });
+    setSelectedImage({ src, alt });
+  }, []);
 
   // Intentionally runs after every render; the cleanup auto-debounces rapid
   // re-renders (e.g. typing in preview)
@@ -164,7 +169,23 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = ({
   //   return () => clearTimeout(timeout);
   // });
 
-  const components: Components = {
+  // Memoized on purpose. react-markdown uses each entry as a component type,
+  // so a fresh object of fresh functions on every render makes React unmount
+  // and remount the entire note on any state change, such as opening or
+  // closing the image lightbox or each zoom/pan step in it. That reloads
+  // images (the page briefly gets shorter, so the scroll position jumps up),
+  // restarts GIFs and reloads embeds. Only rebuild when the look changes.
+  const components = useMemo<Components>(() => {
+    const s = noteFontScale[size];
+    const theme = noteThemes[themeId];
+    const headingFont = { fontFamily: theme.fonts.heading };
+    const spacingScale = theme.typography.spacingScale;
+    const margin = (el: Parameters<typeof marginStyle>[1]) =>
+      marginStyle(size, el, spacingScale);
+    const codeBlockPadY = `${noteMarginScale[size].codeBlock.mb! * spacingScale}rem`;
+    const codeBlockPadX = `${noteMarginScale[size].codeBlock.mb! * 2 * spacingScale}rem`;
+
+    return {
     // Headings
     h1: ({ children }) => (
       <h1
@@ -395,10 +416,7 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = ({
         <img
           src={src}
           alt={alt || ""}
-          onClick={() => {
-            lbResetView();
-            setSelectedImage({ src: src || "", alt: alt || "" });
-          }}
+          onClick={() => openImage(src || "", alt || "")}
           style={margin("img")}
           className="max-w-full h-auto rounded-lg cursor-pointer transition-all duration-200 hover:scale-[1.02] border border-(--nt-card-border) hover:border-(--nt-link)"
           role="button"
@@ -406,13 +424,29 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = ({
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
-              lbResetView();
-              setSelectedImage({ src: src || "", alt: alt || "" });
+              openImage(src || "", alt || "");
             }
           }}
         />
       ),
-  };
+    };
+  }, [size, themeId, isDark, openImage]);
+
+  // Kept as a memoized element too, so lightbox state changes (zoom/pan
+  // updates many times a second) don't even re-render the note body.
+  const body = useMemo(
+    () => (
+      <Markdown
+        components={components}
+        urlTransform={(url) =>
+          url.startsWith("spell:") ? url : defaultUrlTransform(url)
+        }
+      >
+        {children}
+      </Markdown>
+    ),
+    [components, children],
+  );
 
   return (
     <>
@@ -427,14 +461,7 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = ({
           } as CSSProperties
         }
       >
-        <Markdown
-          components={components}
-          urlTransform={(url) =>
-            url.startsWith("spell:") ? url : defaultUrlTransform(url)
-          }
-        >
-          {children}
-        </Markdown>
+        {body}
       </div>
 
       {/* Image Lightbox Portal */}

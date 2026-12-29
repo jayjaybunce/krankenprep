@@ -6,10 +6,8 @@ import {
   useIsMobile,
 } from "../../hooks";
 import { PrepPreferencesProvider } from "../../context/PrepPreferencesProvider";
-import { PrepToolbar } from "../PrepToolbar";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FC } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FC } from "react";
 import { useSession, Descope } from "@descope/react-sdk";
-import { StaticHeroImage } from "../StaticHeroImage";
 import Button from "../Button";
 import Alert from "../Alert";
 import {
@@ -21,10 +19,9 @@ import {
   Users,
   ArrowRight,
   HelpCircle,
-  History,
   Pencil,
   Trash2,
-  ClipboardList,
+  X,
 } from "lucide-react";
 import { Card } from "../Card";
 import { AddSectionModal } from "../modals/AddSectionModal";
@@ -48,34 +45,46 @@ import {
   type Section,
 } from "../../api/queryHooks";
 import { MarkdownRenderer } from "../MarkdownRenderer";
-import { noteThemes, themeCssVars } from "../../data/noteThemes";
+import { noteThemes } from "../../data/noteThemes";
+import type { MarkdownSize } from "../../context/PrepPreferencesContext";
 import { BossDropdown } from "../BossSelection";
-import PlanViewer from "./PlanViewer";
-import { NoteDiffView } from "../NoteDiffView";
 import { AssignmentsModal } from "../modals/AssignmentsModal";
-import { RaidplanFloatingViewer } from "../RaidplanFloatingViewer";
+import { parsePrepSplat, prepPath, type PrepRoute } from "../Prep/prepRoute";
+import { PrepHeader } from "../Prep/PrepHeader";
+import { SectionPicker, SectionsSidebar } from "../Prep/SectionNav";
+import { ConfirmDelete, IconAction, NoteCard } from "../Prep/NoteCard";
+import { RaidplanPanel } from "../Prep/RaidplanPanel";
+import { SplitHandle } from "../Prep/SplitHandle";
+import { clampSplit } from "../Prep/split";
+
+// Notes read best at a limited line length; bigger text gets a bit more room.
+const readingWidth: Record<MarkdownSize, string> = {
+  small: "max-w-3xl",
+  medium: "max-w-4xl",
+  large: "max-w-5xl",
+};
 
 export const Prep: FC = () => {
   const { boss, setBoss } = useTeam();
   const { isAuthenticated, isSessionLoading } = useSession();
   const { "*": splat = "" } = useParams();
-  const [bossId, , sectionId, , raidplanId, , tabId] = splat.split("/");
-  const noteId = 1;
-  // "1/section/2/note/3" → ["1", "section", "2", "note", "3"]
-  const navigate = useNavigate();
+  const route = useMemo(() => parsePrepSplat(splat), [splat]);
   const { data: expData } = useCurrentExpansion();
 
   useDocumentTitle("Prep", boss?.name);
 
-  // Hydrate boss from URL param
+  // Keep the selected boss in step with the URL. This runs whenever they
+  // differ (not only when no boss is selected yet), so back/forward and
+  // pasted links to another boss show the boss the URL names.
   useEffect(() => {
-    if (!bossId || !expData || boss) return;
+    if (!route.bossId || !expData) return;
+    if (boss?.id === Number(route.bossId)) return;
 
     for (const exp of expData) {
       for (const season of exp.seasons ?? []) {
         for (const raid of season.raids ?? []) {
           for (const b of raid.bosses ?? []) {
-            if (b.id === Number(bossId)) {
+            if (b.id === Number(route.bossId)) {
               setBoss(b);
               return;
             }
@@ -83,7 +92,7 @@ export const Prep: FC = () => {
         }
       }
     }
-  }, [bossId, expData, boss, setBoss]);
+  }, [route.bossId, expData, boss, setBoss]);
 
   if (isSessionLoading) {
     return (
@@ -99,55 +108,45 @@ export const Prep: FC = () => {
 
   return (
     <PrepPreferencesProvider>
-      <div className="w-full h-full flex flex-col items-center px-4 py-5">
-        <div className="h-full w-full flex flex-col gap-5">
-          {boss ? (
-            <BossDisplay
-              raidplanShareId={raidplanId}
-              tabId={tabId}
-              urlBossId={bossId}
-              urlSectionId={sectionId ? Number(sectionId) : null}
-              urlNoteId={noteId ? Number(noteId) : null}
-              navigate={navigate}
-            />
-          ) : (
-            <NoSelectedBossDisplay />
-          )}
+      {boss ? (
+        <div className="w-full flex flex-col px-3 py-3 lg:px-5 lg:py-4 lg:h-screen">
+          <BossDisplay route={route} />
         </div>
-      </div>
-      <PrepToolbar />
+      ) : (
+        <div className="w-full h-full flex flex-col items-center px-4 py-5">
+          <NoSelectedBossDisplay />
+        </div>
+      )}
     </PrepPreferencesProvider>
   );
 };
 
-type BossProps = {
-  urlSectionId: number | null;
-  urlNoteId: number | null;
-  navigate: ReturnType<typeof useNavigate>;
-  raidplanShareId: string | null;
-  tabId: string | null;
-  urlBossId: string | null;
-};
+const formatSectionTags = (tags: string) => tags.split("-$-").filter(Boolean);
 
-const BossDisplay: FC<BossProps> = ({
-  urlSectionId,
-  urlNoteId,
-  navigate,
-  raidplanShareId,
-  tabId,
-  urlBossId,
-}) => {
+const BossDisplay: FC<{ route: PrepRoute }> = ({ route }) => {
+  const navigate = useNavigate();
   const { team, boss } = useTeam();
-  const { name, splash_img_url } = boss ?? {};
-  const { markdownSize, markdownTheme, layoutMode } = usePrepPreferences();
+  const { data: expData } = useCurrentExpansion();
+  const {
+    markdownSize,
+    markdownTheme,
+    layoutMode,
+    setLayoutMode,
+    raidplanDock,
+    setRaidplanDock,
+    raidplanSplit,
+    setRaidplanSplit,
+  } = usePrepPreferences();
   const { colorMode } = useTheme();
   const noteTheme = noteThemes[markdownTheme];
   const notePalette = colorMode === "dark" ? noteTheme.dark : noteTheme.light;
+  const isMobile = useIsMobile();
+
   const [isAddingSection, setIsAddingSection] = useState(false);
   const [isAddingNote, setIsAddingNote] = useState(false);
   const [showMarkdownGuide, setShowMarkdownGuide] = useState(false);
-  // Section/note CRUD had no failure feedback at all before — a failed
-  // save/delete just silently did nothing.
+  const [showAssignments, setShowAssignments] = useState(false);
+  const [confirmingSectionDelete, setConfirmingSectionDelete] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const onActionError = (fallback: string) => (err: unknown) =>
     setActionError(err instanceof Error ? err.message : fallback);
@@ -159,6 +158,17 @@ const BossDisplay: FC<BossProps> = ({
     id: number;
     content: string;
   } | null>(null);
+  const [hiddenDiffIds, setHiddenDiffIds] = useState<Set<number>>(new Set());
+  const toggleDiff = (id: number) =>
+    setHiddenDiffIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
 
   // Memoized so these stay referentially stable across re-renders that
   // don't actually change editingSection/editingNote (e.g. a Descope token
@@ -173,7 +183,7 @@ const BossDisplay: FC<BossProps> = ({
         ? {
             sectionName: editingSection.name,
             variant: editingSection.variant,
-            tags: editingSection.tags.split("-$-").filter(Boolean),
+            tags: formatSectionTags(editingSection.tags),
             description: editingSection.description,
             tagInput: "",
           }
@@ -184,617 +194,409 @@ const BossDisplay: FC<BossProps> = ({
     () => (editingNote ? { content: editingNote.content } : undefined),
     [editingNote],
   );
-  const [pendingDeleteSectionId, setPendingDeleteSectionId] = useState<
-    number | null
-  >(null);
-  const [pendingDeleteNoteId, setPendingDeleteNoteId] = useState<number | null>(
-    null,
-  );
-
-  const [showAssignments, setShowAssignments] = useState(false);
-  const [hiddenDiffIds, setHiddenDiffIds] = useState<Set<number>>(new Set());
-  const toggleDiff = (id: number) =>
-    setHiddenDiffIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-
-  const hasScrolledToNote = useRef(false);
-  const isMobile = useIsMobile();
-  const [activePanel, setActivePanel] = useState<0 | 1 | 2>(0);
-  const touchStartX = useRef(0);
-  const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0].clientX;
-  };
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    const delta = e.changedTouches[0].clientX - touchStartX.current;
-    if (delta < -50 && activePanel < 2)
-      setActivePanel((activePanel + 1) as 0 | 1 | 2);
-    if (delta > 50 && activePanel > 0)
-      setActivePanel((activePanel - 1) as 0 | 1 | 2);
-  };
-
-  const selectedSectionId = urlSectionId ?? null;
-
-  const { data: planData, isLoading: isPlanLoading } = useGetRaidplanById(
-    raidplanShareId ?? "",
-    !!raidplanShareId,
-  );
 
   const isUserAdmin = ["owner", "admin"].includes(team?.name ?? "");
+  const bossId = boss?.id?.toString();
+  const raidName = useMemo(() => {
+    for (const exp of expData ?? []) {
+      for (const season of exp.seasons ?? []) {
+        for (const raid of season.raids ?? []) {
+          if (raid.id === boss?.raid_id) return raid.name;
+        }
+      }
+    }
+    return undefined;
+  }, [expData, boss?.raid_id]);
 
   // Poll while the assignments modal is open so the 20-30 people who might
   // be looking at it during raid get told a newer note exists, instead of
   // everyone needing to refresh the page whenever assignments change.
   const { data: assignmentNoteData } = useAssignmentNote(
     team?.team_id?.toString(),
-    boss?.id?.toString(),
+    bossId,
     showAssignments ? 20000 : false,
   );
 
-  const { mutate: createSection } = useCreateSection(
-    boss?.id?.toString(),
-    team?.id?.toString(),
-  );
-  const { mutate: updateSection } = useUpdateSection(
-    boss?.id?.toString(),
-    team?.team_id?.toString(),
-  );
-  const { mutate: deleteSection } = useDeleteSection(
-    boss?.id?.toString(),
-    team?.team_id?.toString(),
-  );
+  const { mutate: createSection } = useCreateSection(bossId, team?.id?.toString());
+  const { mutate: updateSection } = useUpdateSection(bossId, team?.team_id?.toString());
+  const { mutate: deleteSection } = useDeleteSection(bossId, team?.team_id?.toString());
+  const { mutate: createNote } = useCreateNote(bossId, team?.id?.toString());
+  const { mutate: updateNote } = useUpdateNote(bossId, team?.team_id?.toString());
+  const { mutate: deleteNote } = useDeleteNote(bossId, team?.team_id?.toString());
 
-  const { mutate: createNote } = useCreateNote(
-    boss?.id?.toString(),
-    team?.id?.toString(),
-  );
-  const { mutate: updateNote } = useUpdateNote(
-    boss?.id?.toString(),
+  const { data, isLoading: isSectionsLoading } = useTeamAndBossSections(
+    bossId,
     team?.team_id?.toString(),
   );
-  const { mutate: deleteNote } = useDeleteNote(
-    boss?.id?.toString(),
-    team?.team_id?.toString(),
-  );
-
-  const { data } = useTeamAndBossSections(
-    boss?.id?.toString(),
-    team?.team_id?.toString(),
-  );
-
   const sections = useMemo(() => data?.sections ?? [], [data?.sections]);
-  const selectedSection = sections.find((s) => s.id === selectedSectionId);
+  const selectedSection = sections.find((s) => s.id === route.sectionId);
 
-  // Auto-select the most recently added section when boss is selected and no section is in the URL
+  const raidplanShareId = route.raidplanId;
+  const { data: planData, isLoading: isPlanLoading } = useGetRaidplanById(
+    raidplanShareId ?? "",
+    !!raidplanShareId,
+  );
+
+  // The URL and the selected boss can briefly disagree while the boss is
+  // being synced from the URL; don't redirect on stale data in that window.
+  const urlMatchesBoss = !route.bossId || route.bossId === bossId;
+
+  // Land on the newest section (sections double as a weekly prog log, so
+  // newest is usually what people came for), and recover when the URL's
+  // section no longer exists, e.g. right after it was deleted.
   useEffect(() => {
-    if (urlSectionId || sections.length === 0) return;
+    if (!urlMatchesBoss || sections.length === 0) return;
+    if (route.sectionId && sections.some((s) => s.id === route.sectionId)) return;
     const newest = sections.reduce((a, b) =>
       new Date(a.created_at) > new Date(b.created_at) ? a : b,
     );
-    navigate(`/prep/${boss?.id}/section/${newest.id}`, { replace: true });
-  }, [sections, urlSectionId, boss?.id, navigate]);
+    navigate(prepPath({ bossId, sectionId: newest.id }), { replace: true });
+  }, [sections, route.sectionId, urlMatchesBoss, bossId, navigate]);
 
-  // Scroll to and highlight a linked note
-  useEffect(() => {
-    if (hasScrolledToNote.current) return;
-    if (urlNoteId == null || !selectedSection) return;
-
-    const noteExists = selectedSection.notes?.some((n) => n.id === urlNoteId);
-    if (!noteExists) return;
-
-    requestAnimationFrame(() => {
-      const el = document.querySelector(`[data-note-id="${urlNoteId}"]`);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        setHighlightedNoteId(urlNoteId);
-        hasScrolledToNote.current = true;
-        setTimeout(() => setHighlightedNoteId(null), 2000);
-      }
-    });
-  }, [urlNoteId, selectedSection]);
-
-  const closeRaidplan = () => {
-    navigate(`/prep/${urlBossId}/section/${urlSectionId}`);
-  };
-  const changeRaidplanTab = (newTabId: string) => {
-    navigate(
-      `/prep/${urlBossId}/section/${urlSectionId}/raidplan/${raidplanShareId}/tab/${newTabId}`,
-      { replace: true },
-    );
-  };
-
-  // Notes Fullscreen hides the sections column on desktop, which is where
-  // the sticky raidplan viewer normally lives — fall back to a floating
-  // window so raidplan links in notes still have somewhere to render.
-  const showRaidplanFloating = layoutMode === "notes" && !!raidplanShareId;
-
-  const raidplanJsx = (
-    <div className="sticky top-0 z-10 pb-3">
-      {raidplanShareId && isPlanLoading ? (
-        <Card variant="elevated" hover={false}>
-          <div className="flex flex-col gap-1">
-            <div className="flex flex-row gap-2 items-center">
-              {[0, 1, 2].map((i) => (
-                <div
-                  key={i}
-                  className="h-8 w-10 rounded-xl bg-slate-200 dark:bg-slate-700 animate-pulse"
-                />
-              ))}
-              <div className="h-8 w-10 rounded-xl bg-slate-200 dark:bg-slate-700 animate-pulse" />
-            </div>
-            <div className="aspect-video w-full rounded-lg bg-slate-200 dark:bg-slate-700 animate-pulse" />
-          </div>
-        </Card>
-      ) : planData ? (
-        <div className="w-full">
-          <PlanViewer
-            viewUrl={`${planData?.sequence}/${planData?.share_id}`}
-            onClose={closeRaidplan}
-            onTabChange={changeRaidplanTab}
-            tabs={planData?.content}
-            startingId={tabId}
-          />
-        </div>
-      ) : (
-        <>
-        <StaticHeroImage
-          imageUrl={splash_img_url ?? ""}
-          className="aspect-video rounded-lg"
-          title={
-            <h1 className="font-montserrat text-2xl font-bold dark:text-white text-black bg-blend-color-burn">
-              {name}
-            </h1>
-          }
-          backgroundPosition="center 10%"
-        />
-        <button
-          onClick={() => setShowAssignments(true)}
-          className="mt-2 flex items-center gap-2 px-4 py-2 rounded-lg font-semibold font-montserrat text-sm bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700 text-slate-300 hover:text-white transition-all duration-200"
-        >
-          <ClipboardList className="w-4 h-4" />
-          Assignments
-          <span className="text-[9px] font-bold font-montserrat px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 uppercase tracking-wider leading-none">
-            Beta
-          </span>
-        </button>
-        </>
-      )}
-    </div>
+  const goToSection = useCallback(
+    (sectionId: number) => {
+      if (sectionId === route.sectionId) return;
+      setConfirmingSectionDelete(false);
+      navigate(
+        prepPath({
+          bossId,
+          sectionId,
+          raidplanId: route.raidplanId,
+          tabId: route.tabId,
+        }),
+        { replace: true },
+      );
+    },
+    [navigate, bossId, route.sectionId, route.raidplanId, route.tabId],
   );
+
+  const closeRaidplan = useCallback(() => {
+    navigate(prepPath({ bossId, sectionId: route.sectionId }));
+  }, [navigate, bossId, route.sectionId]);
+
+  // When switching sections, start the new one at its top. Not on first
+  // load (that would scroll the boss header away on mobile), and not for
+  // note links (the note scroll below takes over).
+  const mainRef = useRef<HTMLElement>(null);
+  const sectionTopRef = useRef<HTMLDivElement>(null);
+  const prevSectionId = useRef(route.sectionId);
+  useEffect(() => {
+    if (prevSectionId.current === route.sectionId) return;
+    const isSwitch = prevSectionId.current != null;
+    prevSectionId.current = route.sectionId;
+    if (!isSwitch || route.noteId) return;
+
+    if (!isMobile) {
+      // Desktop: the notes column is its own scroller.
+      mainRef.current?.scrollTo({ top: 0 });
+      return;
+    }
+    // Mobile: the page scrolls. Only jump if the section's top is hidden
+    // under the top bar.
+    const el = sectionTopRef.current;
+    if (el && el.getBoundingClientRect().top < 48) {
+      el.scrollIntoView({ block: "start" });
+    }
+  }, [route.sectionId, route.noteId, isMobile]);
+
+  // Scroll to and highlight a linked note, once per link.
+  const scrolledToNoteId = useRef<number | null>(null);
+  useEffect(() => {
+    const noteId = route.noteId;
+    if (noteId == null || scrolledToNoteId.current === noteId) return;
+    if (!selectedSection?.notes?.some((n) => n.id === noteId)) return;
+
+    const raf = requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-note-id="${noteId}"]`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      scrolledToNoteId.current = noteId;
+      setHighlightedNoteId(noteId);
+      setTimeout(() => setHighlightedNoteId(null), 2000);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [route.noteId, selectedSection]);
+
+  const sidebarPreferred = layoutMode !== "notes";
+  // Mobile only has room to stack the plan above the notes.
+  const dock = isMobile ? "top" : raidplanDock;
+  const sideDocked = !!raidplanShareId && dock === "side";
+  // A side-docked plan gets the sidebar's room too (the picker stands in),
+  // so notes and plan can share the full width.
+  const showSidebar = !isMobile && sidebarPreferred && !sideDocked;
+  const showPicker = !showSidebar && sections.length > 0;
+  const addSection = isUserAdmin ? () => setIsAddingSection(true) : undefined;
+  const noteLink = (noteId: number) =>
+    `${window.location.origin}${prepPath({ bossId, sectionId: route.sectionId, noteId })}`;
+
+  // Live value while the divider is being dragged; persisted on release.
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [dragSplit, setDragSplit] = useState<number | null>(null);
+  const split = clampSplit(dragSplit ?? raidplanSplit);
+  const toggleDock = isMobile
+    ? undefined
+    : () => setRaidplanDock(raidplanDock === "side" ? "top" : "side");
+
+  const sectionTags = selectedSection ? formatSectionTags(selectedSection.tags) : [];
 
   return (
     <>
-      {/* Mobile tab switcher */}
-      <div className="flex lg:hidden gap-1 mb-2 p-1 bg-slate-200/30 dark:bg-slate-800/30 rounded-xl shrink-0">
-        {(["Raidplan", "Sections", "Notes"] as const).map((label, i) => (
-          <button
-            key={label}
-            onClick={() => setActivePanel(i as 0 | 1 | 2)}
-            className={`flex-1 py-2 text-sm font-montserrat font-semibold rounded-lg transition-all duration-150 ${
-              activePanel === i
-                ? "bg-white dark:bg-slate-700 text-black dark:text-white shadow-sm"
-                : "text-slate-500"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <PrepHeader
+        bossName={boss?.name ?? ""}
+        raidName={raidName}
+        iconUrl={boss?.icon_img_url}
+        splashUrl={boss?.splash_img_url}
+        onOpenAssignments={() => setShowAssignments(true)}
+      />
 
       <div
-        className="flex-1 min-h-0 lg:h-[calc(100vh-10rem)] overflow-hidden"
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
+        ref={rowRef}
+        className={`flex-1 min-h-0 flex mt-3 lg:mt-4 ${sideDocked ? "gap-1" : "gap-4"}`}
       >
-        <div
-          className="flex h-full transition-transform duration-300 ease-out"
-          style={
-            isMobile
-              ? {
-                  width: "300%",
-                  transform: `translateX(-${activePanel * 33.333}%)`,
-                }
-              : undefined
-          }
-        >
-          {/* Panel 0: Raidplan (mobile only) */}
-          <div
-            className="lg:hidden flex flex-col h-full overflow-y-auto"
-            style={isMobile ? { width: "33.333%" } : undefined}
-          >
-            {raidplanJsx}
-          </div>
+        {showSidebar && sections.length > 0 && (
+          <SectionsSidebar
+            sections={sections}
+            selectedId={route.sectionId}
+            onSelect={goToSection}
+            onAdd={addSection}
+            onCollapse={() => setLayoutMode("notes")}
+          />
+        )}
 
-          {/* Panel 1: Sections */}
-          <div
-            className={`flex flex-col h-full overflow-y-auto ${
-              layoutMode === "notes" ? "lg:hidden" : "lg:w-1/2"
-            }`}
-            style={isMobile ? { width: "33.333%" } : undefined}
-          >
-            {/* Desktop only: sticky raidplan above sections */}
-            <div className="hidden lg:block">{raidplanJsx}</div>
-            <div className="flex flex-row gap-2 items-center justify-between pl-3">
-              <div className="flex flex-row items-center gap-2">
-                <div className="w-1 h-5 bg-gradient-to-b from-indigo-500 to-purple-600 rounded-full" />
-                <h1 className="font-montserrat text-black dark:text-white text-4xl">
-                  Sections
-                </h1>
-              </div>
-              {isUserAdmin && (
-                <Button
-                  variant="primary"
-                  size="xs"
-                  onClick={() => setIsAddingSection(true)}
-                  className="mt-2"
-                >
-                  Add Section <PlusIcon className="w-4 h-4 ml-1" />
-                </Button>
+        <main
+          ref={mainRef}
+          className="flex-1 min-w-0 lg:overflow-y-auto scrollbar-warm lg:pr-2"
+        >
+          {/* Desktop: pinned to the top of the notes column (the section
+              picker when there's no sidebar, and an open raid plan), with
+              notes scrolling under it. Mobile: just the top of the page;
+              pinning there leaves too little room to read. */}
+          {(showPicker || (raidplanShareId && dock === "top")) && (
+            <div className="lg:sticky lg:top-0 lg:z-10 pb-3 flex flex-col gap-2 bg-neutral-50 dark:bg-neutral-950">
+              {showPicker && (
+                <SectionPicker
+                  sections={sections}
+                  selectedId={route.sectionId}
+                  onSelect={goToSection}
+                  onAdd={addSection}
+                  onExpand={
+                    sidebarPreferred ? undefined : () => setLayoutMode("split")
+                  }
+                />
+              )}
+              {raidplanShareId && dock === "top" && (
+                <RaidplanPanel
+                  dock="top"
+                  onToggleDock={toggleDock}
+                  shareId={raidplanShareId}
+                  planData={planData}
+                  isLoading={isPlanLoading}
+                  initialTabId={route.tabId}
+                  onClose={closeRaidplan}
+                  inline={isMobile}
+                />
               )}
             </div>
+          )}
+
+          <div
+            ref={sectionTopRef}
+            className={`mx-auto w-full ${readingWidth[markdownSize]} flex flex-col gap-4 scroll-mt-16 lg:scroll-mt-0`}
+          >
             {actionError && (
-              <div className="px-3 pt-2">
+              <div className="relative">
                 <Alert type="danger" title="Something went wrong">
                   {actionError}
                 </Alert>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  aria-label="Dismiss error"
+                  className="absolute top-2 right-2 p-1 rounded-md text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             )}
-            <div className="flex flex-col flex-2 gap-3 mt-3 p-4 overflow-y-scroll scrollbar-indigo">
-              {sections.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 px-6">
-                  <div className="relative mb-6">
-                    <div className="absolute inset-0 bg-gradient-to-r from-cyan-500/20 to-blue-600/20 blur-2xl rounded-full" />
-                    <div className="relative bg-slate-800/50 backdrop-blur-sm border border-slate-700/50 rounded-full p-6">
-                      <Library className="w-12 h-12 text-cyan-400" />
-                    </div>
-                  </div>
-                  <h3 className="font-montserrat text-2xl font-bold text-black dark:text-white mb-2">
-                    No Sections Yet
-                  </h3>
-                  <p className="font-montserrat text-sm text-slate-600 dark:text-slate-400 text-center max-w-md mb-4">
-                    {isUserAdmin
-                      ? "Click the 'Add Section' button above to create your first section and start organizing your boss strategy."
-                      : "No sections yet. Contact your team admin to start organizing this boss's strategy."}
-                  </p>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  {sections.map((section) => {
-                    const isSelected = selectedSection?.id === section?.id;
-                    return (
-                      <Card
-                        key={section.id}
-                        variant={section.variant}
-                        hover={false}
-                        isActive={isSelected}
-                        onClick={() => {
-                          if (isSelected) return;
-                          navigate(`/prep/${boss?.id}/section/${section.id}`, {
-                            replace: true,
-                          });
-                        }}
-                      >
-                        <div className="flex flex-col gap-2">
-                          <div className="flex flex-row justify-between items-center">
-                            <h2 className="font-montserrat text-xl font-bold text-black dark:text-white">
-                              {section?.name || "Section Name"}
-                            </h2>
-                            <div className="flex items-center gap-2">
-                              {section.tags.length > 0 && (
-                                <div className="flex flex-wrap gap-2">
-                                  {section.tags.split("-$-").map((tag) => (
-                                    <Badge
-                                      key={tag}
-                                      variant="primary"
-                                      uppercase={false}
-                                    >
-                                      {tag}
-                                    </Badge>
-                                  ))}
-                                </div>
-                              )}
-                              {isUserAdmin && (
-                                <div
-                                  className="flex items-center gap-1"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  {pendingDeleteSectionId === section.id ? (
-                                    <>
-                                      <span className="text-xs text-rose-400 font-medium font-montserrat mr-1">
-                                        Delete?
-                                      </span>
-                                      <button
-                                        onClick={() => {
-                                          deleteSection(section.id, {
-                                            onError: onActionError("Couldn't delete that section — try again."),
-                                          });
-                                          setPendingDeleteSectionId(null);
-                                        }}
-                                        className="px-2 py-1 rounded-lg text-xs font-medium font-montserrat bg-rose-500/20 text-rose-400 hover:bg-rose-500/40 transition-colors"
-                                      >
-                                        Yes
-                                      </button>
-                                      <button
-                                        onClick={() =>
-                                          setPendingDeleteSectionId(null)
-                                        }
-                                        className="px-2 py-1 rounded-lg text-xs font-medium font-montserrat bg-slate-700/50 text-slate-400 hover:bg-slate-600/50 transition-colors"
-                                      >
-                                        No
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <button
-                                        onClick={() =>
-                                          setEditingSection(section)
-                                        }
-                                        className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-700/50 transition-colors"
-                                      >
-                                        <Pencil className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        onClick={() =>
-                                          setPendingDeleteSectionId(section.id)
-                                        }
-                                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-700/50 transition-colors"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          </div>
+
+            {sections.length === 0 ? (
+              !isSectionsLoading && (
+                <EmptyState
+                  icon={<Library className="w-10 h-10 text-cyan-500" />}
+                  title="No sections yet"
+                  body={
+                    isUserAdmin
+                      ? "Sections hold your strategy for this boss — phases, assignments, prog notes. Create the first one to get started."
+                      : "Your team hasn't written any strategy for this boss yet. Ask a team admin to add some."
+                  }
+                  action={
+                    addSection && (
+                      <Button variant="primary" size="sm" onClick={addSection}>
+                        Add section <PlusIcon className="w-4 h-4" />
+                      </Button>
+                    )
+                  }
+                />
+              )
+            ) : !selectedSection ? null : (
+              <>
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+                    <div className="flex-1 min-w-48">
+                      <h2 className="font-montserrat text-2xl lg:text-3xl font-bold text-black dark:text-white break-words">
+                        {selectedSection.name || "Untitled section"}
+                      </h2>
+                      {sectionTags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-2">
+                          {sectionTags.map((tag) => (
+                            <Badge key={tag} variant="primary" uppercase={false}>
+                              {tag}
+                            </Badge>
+                          ))}
                         </div>
-                      </Card>
-                    );
-                  })}
+                      )}
+                    </div>
+
+                    {isUserAdmin && (
+                      <div className="flex items-center gap-1">
+                        {confirmingSectionDelete ? (
+                          <ConfirmDelete
+                            onConfirm={() => {
+                              setConfirmingSectionDelete(false);
+                              setActionError(null);
+                              deleteSection(selectedSection.id, {
+                                onError: onActionError(
+                                  "Couldn't delete that section — try again.",
+                                ),
+                              });
+                            }}
+                            onCancel={() => setConfirmingSectionDelete(false)}
+                          />
+                        ) : (
+                          <>
+                            <IconAction
+                              label="Markdown guide"
+                              onClick={() => setShowMarkdownGuide(true)}
+                            >
+                              <HelpCircle className="w-4 h-4" />
+                            </IconAction>
+                            <IconAction
+                              label="Edit section"
+                              onClick={() => setEditingSection(selectedSection)}
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </IconAction>
+                            <IconAction
+                              label="Delete section"
+                              tone="danger"
+                              onClick={() => setConfirmingSectionDelete(true)}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </IconAction>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              onClick={() => setIsAddingNote(true)}
+                              className="ml-1"
+                            >
+                              Add note <PlusIcon className="w-4 h-4" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedSection.description?.trim() && (
+                    <div className="text-slate-600 dark:text-slate-400">
+                      <MarkdownRenderer size="small" theme={markdownTheme}>
+                        {selectedSection.description}
+                      </MarkdownRenderer>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
 
-          <div
-            className={
-              layoutMode === "split"
-                ? "hidden lg:block w-px bg-slate-300 dark:bg-slate-700 mx-4 shrink-0"
-                : "hidden"
-            }
-          />
-
-          {/* Panel 2: Notes */}
-          <div
-            className={`flex flex-col h-full overflow-y-auto ${
-              layoutMode === "notes" ? "lg:w-full" : "lg:w-1/2"
-            }`}
-            style={isMobile ? { width: "33.333%" } : undefined}
-          >
-            {layoutMode === "notes" && sections.length > 0 && (
-              <div className="hidden lg:flex flex-row gap-2 overflow-x-auto pb-3 mb-4 border-b border-slate-300 dark:border-slate-700 shrink-0">
-                {sections.map((section) => {
-                  const isSelected = selectedSection?.id === section?.id;
-                  return (
-                    <button
-                      key={section.id}
-                      onClick={() => {
-                        if (isSelected) return;
-                        navigate(`/prep/${boss?.id}/section/${section.id}`, {
-                          replace: true,
+                {selectedSection.notes?.length > 0 ? (
+                  selectedSection.notes.map((note) => (
+                    <NoteCard
+                      key={note.id}
+                      note={note}
+                      theme={markdownTheme}
+                      palette={notePalette}
+                      size={markdownSize}
+                      isHighlighted={highlightedNoteId === note.id}
+                      isAdmin={isUserAdmin}
+                      showDiff={!hiddenDiffIds.has(note.id)}
+                      onToggleDiff={() => toggleDiff(note.id)}
+                      linkUrl={noteLink(note.id)}
+                      onEdit={() =>
+                        setEditingNote({ id: note.id, content: note.content })
+                      }
+                      onDelete={() => {
+                        setActionError(null);
+                        deleteNote(note.id, {
+                          onError: onActionError(
+                            "Couldn't delete that note — try again.",
+                          ),
                         });
                       }}
-                      className={`shrink-0 px-3 py-1.5 rounded-lg text-sm font-montserrat font-medium whitespace-nowrap transition-colors duration-150 border ${
-                        isSelected
-                          ? "bg-cyan-500/20 border-cyan-500 text-cyan-400"
-                          : "bg-slate-200/50 dark:bg-slate-800/50 border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-300/50 dark:hover:bg-slate-700/50 hover:text-slate-900 dark:hover:text-slate-200"
-                      }`}
-                    >
-                      {section?.name || "Section"}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            <div className="flex flex-row gap-2 items-center justify-between">
-              <div className="flex flex-row gap-2 items-center">
-                <div className="w-1 h-5 bg-gradient-to-b from-orange-500 to-red-600 rounded-full" />
-                <h1 className="font-montserrat text-black dark:text-white text-4xl">
-                  Notes
-                </h1>
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowMarkdownGuide(true)}
-                >
-                  <HelpCircle className="w-4 h-4" /> Markdown Guide
-                </Button>
-                {selectedSection && isUserAdmin && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => setIsAddingNote(true)}
-                  >
-                    Add Note <PlusIcon className="w-4 h-4" />
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div className="overflow-y-auto h-full scrollbar-warm mt-4">
-              {!selectedSection ? (
-                <div className="flex flex-col items-center justify-center py-16 px-6">
-                  <div className="relative mb-6">
-                    <div className="absolute inset-0 bg-gradient-to-r from-orange-500/20 to-red-600/20 blur-2xl rounded-full" />
-                    <div className="relative bg-slate-800/50 backdrop-blur-sm border border-slate-700/50 rounded-full p-6">
-                      <FileText className="w-12 h-12 text-orange-400" />
-                    </div>
-                  </div>
-                  <h3 className="font-montserrat text-2xl font-bold text-black dark:text-white mb-2">
-                    No Section Selected
-                  </h3>
-                  <p className="font-montserrat text-sm text-slate-600 dark:text-slate-400 text-center max-w-md">
-                    Select a section from the left to view and edit its notes.
-                  </p>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-4">
-                  {selectedSection.notes && selectedSection.notes.length > 0 ? (
-                    selectedSection.notes.map((note) => (
-                      <div
-                        key={note.id}
-                        data-note-id={note.id}
-                        style={themeCssVars(notePalette) as CSSProperties}
-                        className={`bg-(--nt-card-bg) backdrop-blur-sm border border-(--nt-card-border) ${noteTheme.card.radius} p-5 ${noteTheme.card.shadow} ${
-                          highlightedNoteId === note.id
-                            ? "animate-note-highlight"
-                            : ""
-                        }`}
-                      >
-                        <div className="flex items-start gap-3 mb-3">
-                          <div className="w-1 h-5 bg-gradient-to-b from-blue-500 to-cyan-600 rounded-full" />
-                          <div className="flex-1">
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              {(() => {
-                                const date = new Date(note.created_at);
-
-                                if (isNaN(date.getTime())) {
-                                  return "Date unavailable";
-                                }
-
-                                return date.toLocaleString("en-US", {
-                                  month: "short",
-                                  day: "numeric",
-                                  year: "numeric",
-                                  hour: "numeric",
-                                  minute: "2-digit",
-                                  hour12: true,
-                                });
-                              })()}
-                            </p>
-                          </div>
-                          {note.has_diff && (
-                            <button
-                              onClick={() => toggleDiff(note.id)}
-                              title={
-                                hiddenDiffIds.has(note.id)
-                                  ? "Show changes"
-                                  : "Hide changes"
-                              }
-                              className={`p-1.5 rounded-lg transition-colors ${
-                                hiddenDiffIds.has(note.id)
-                                  ? "text-slate-400 hover:text-amber-400 hover:bg-slate-200/50 dark:hover:bg-slate-700/50"
-                                  : "text-amber-400 bg-amber-500/10 hover:bg-amber-500/20"
-                              }`}
-                            >
-                              <History className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {isUserAdmin && (
-                            <div className="flex items-center gap-1 shrink-0">
-                              {pendingDeleteNoteId === note.id ? (
-                                <>
-                                  <span className="text-xs text-rose-400 font-medium font-montserrat mr-1">
-                                    Delete?
-                                  </span>
-                                  <button
-                                    onClick={() => {
-                                      deleteNote(note.id, {
-                                        onError: onActionError("Couldn't delete that note — try again."),
-                                      });
-                                      setPendingDeleteNoteId(null);
-                                    }}
-                                    className="px-2 py-1 rounded-lg text-xs font-medium font-montserrat bg-rose-500/20 text-rose-400 hover:bg-rose-500/40 transition-colors"
-                                  >
-                                    Yes
-                                  </button>
-                                  <button
-                                    onClick={() => setPendingDeleteNoteId(null)}
-                                    className="px-2 py-1 rounded-lg text-xs font-medium font-montserrat bg-slate-200/50 dark:bg-slate-700/50 text-slate-400 hover:bg-slate-300/50 dark:hover:bg-slate-600/50 transition-colors"
-                                  >
-                                    No
-                                  </button>
-                                </>
-                              ) : (
-                                <>
-                                  <button
-                                    onClick={() =>
-                                      setEditingNote({
-                                        id: note.id,
-                                        content: note.content,
-                                      })
-                                    }
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    onClick={() =>
-                                      setPendingDeleteNoteId(note.id)
-                                    }
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="font-montserrat text-slate-700 dark:text-slate-300 prose prose-sm dark:prose-invert max-w-none">
-                          {note.has_diff && !hiddenDiffIds.has(note.id) ? (
-                            <NoteDiffView
-                              diffs={note.diffs!}
-                              theme={markdownTheme}
-                              size={markdownSize}
-                            />
-                          ) : (
-                            <MarkdownRenderer
-                              size={markdownSize}
-                              theme={markdownTheme}
-                            >
-                              {note.content}
-                            </MarkdownRenderer>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="flex flex-col items-center justify-center py-12 px-6 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-lg">
-                      <FileText className="w-10 h-10 text-slate-400 dark:text-slate-600 mb-3" />
-                      <p className="font-montserrat text-sm text-slate-600 dark:text-slate-400 text-center mb-4">
-                        {isUserAdmin
-                          ? "No notes added yet. Click the button above to add your first note."
-                          : "No notes added yet. Contact your team admin to add notes."}
-                      </p>
-                      {isUserAdmin && (
+                    />
+                  ))
+                ) : (
+                  <EmptyState
+                    icon={<FileText className="w-10 h-10 text-slate-400" />}
+                    title="No notes in this section"
+                    body={
+                      isUserAdmin
+                        ? "Add a note to start writing up strategy for this section."
+                        : "Nothing has been written here yet."
+                    }
+                    action={
+                      isUserAdmin && (
                         <Button
                           variant="secondary"
                           size="sm"
                           onClick={() => setIsAddingNote(true)}
                         >
-                          Add Your First Note <PlusIcon className="w-4 h-4" />
+                          Add note <PlusIcon className="w-4 h-4" />
                         </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+                      )
+                    }
+                  />
+                )}
+              </>
+            )}
           </div>
-        </div>
-        {/* end sliding track */}
+        </main>
+
+        {sideDocked && raidplanShareId && (
+          <>
+            <SplitHandle
+              containerRef={rowRef}
+              value={split}
+              onChange={setDragSplit}
+              onCommit={(value) => {
+                setRaidplanSplit(value);
+                setDragSplit(null);
+              }}
+            />
+            <div
+              className="shrink-0 min-w-0 min-h-0"
+              style={{ width: `${split * 100}%` }}
+            >
+              <RaidplanPanel
+                dock="side"
+                onToggleDock={toggleDock}
+                shareId={raidplanShareId}
+                planData={planData}
+                isLoading={isPlanLoading}
+                initialTabId={route.tabId}
+                onClose={closeRaidplan}
+              />
+            </div>
+          </>
+        )}
       </div>
-      {/* end overflow container */}
 
       <AddSectionModal
         isOpen={isAddingSection || editingSection !== null}
@@ -851,7 +653,7 @@ const BossDisplay: FC<BossProps> = ({
         }}
         title={`${selectedSection?.name}`}
         initialValues={editNoteInitialValues}
-        urlBossId={boss?.id?.toString()}
+        urlBossId={bossId}
         urlSectionId={selectedSection?.id?.toString()}
         onSave={(formState) => {
           setActionError(null);
@@ -890,42 +692,30 @@ const BossDisplay: FC<BossProps> = ({
         note={assignmentNoteData?.assignment_note?.note}
         noteUpdatedAt={assignmentNoteData?.assignment_note?.updated_at}
         teamId={team?.team_id?.toString()}
-        bossId={boss?.id?.toString()}
+        bossId={bossId}
         isAdmin={isUserAdmin}
       />
-
-      <RaidplanFloatingViewer
-        isVisible={showRaidplanFloating}
-        raidplanShareId={raidplanShareId}
-        isLoading={isPlanLoading}
-        planData={planData}
-        tabId={tabId}
-        onClose={closeRaidplan}
-      />
-
-      {/*
-        Notes Fullscreen hides the sections column on desktop, which is
-        where the Assignments button normally lives (below the raidplan
-        hero image) — same gap the raidplan drawer/floating-viewer fixed
-        earlier, same fix shape: a floating trigger for just this layout.
-        Top-right rather than bottom-right/bottom-left: the raidplan pill
-        and the app-wide Droptimizer popup already claim those corners.
-      */}
-      {layoutMode === "notes" && (
-        <button
-          onClick={() => setShowAssignments(true)}
-          className="hidden lg:flex fixed top-6 right-6 z-(--z-floating) items-center gap-2 px-4 py-2 rounded-lg font-semibold font-montserrat text-sm bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700 text-slate-300 hover:text-white shadow-lg transition-all duration-200"
-        >
-          <ClipboardList className="w-4 h-4" />
-          Assignments
-          <span className="text-[9px] font-bold font-montserrat px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 uppercase tracking-wider leading-none">
-            Beta
-          </span>
-        </button>
-      )}
     </>
   );
 };
+
+const EmptyState: FC<{
+  icon: React.ReactNode;
+  title: string;
+  body: string;
+  action?: React.ReactNode;
+}> = ({ icon, title, body, action }) => (
+  <div className="flex flex-col items-center justify-center text-center gap-3 py-14 px-6 border-2 border-dashed border-slate-300 dark:border-slate-800 rounded-xl">
+    {icon}
+    <h3 className="font-montserrat text-lg font-bold text-black dark:text-white">
+      {title}
+    </h3>
+    <p className="font-montserrat text-sm text-slate-600 dark:text-slate-400 max-w-md">
+      {body}
+    </p>
+    {action}
+  </div>
+);
 
 const UnauthenticatedPrepView: FC = () => {
   const { colorMode } = useTheme();
