@@ -21,6 +21,12 @@ type Raid struct {
 	Order        uint   `json:"order"`
 	Expansion    string `json:"expansion"`
 	SplashImgUrl string `json:"splash_img_url"`
+	// External IDs used by the progression dashboard. Raider.IO sometimes
+	// groups several of our raids into one tier (e.g. Midnight S1's three
+	// raids are all "tier-mn-1"), and WCL ranks a whole tier as one zone,
+	// so several raids can share either value.
+	RaiderIOSlug string `json:"raiderio_slug"`
+	WCLZoneID    uint   `json:"wcl_zone_id"`
 	SeasonId     uint   `json:"season_id"`
 	Season       Season `json:"season"`
 	Bosses       []Boss `json:"bosses"`
@@ -46,15 +52,20 @@ type Season struct {
 }
 
 type Boss struct {
-	ID            uint           `json:"id" gorm:"primaryKey"`
-	Name          string         `json:"name" gorm:"uniqueIndex"`
-	Order         int64          `json:"order"`
-	ShortName     string         `json:"short_name"`
-	Slug          string         `json:"slug"`
-	Sections      []Section      `json:"sections" gorm:"constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;"`
-	SplashImgUrl  string         `json:"splash_img_url"`
-	IconImgUrl    string         `json:"icon_img_url"`
-	RaidId        uint           `json:"raid_id"`
+	ID           uint      `json:"id" gorm:"primaryKey"`
+	Name         string    `json:"name" gorm:"uniqueIndex"`
+	Order        int64     `json:"order"`
+	ShortName    string    `json:"short_name"`
+	Slug         string    `json:"slug"`
+	Sections     []Section `json:"sections" gorm:"constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;"`
+	SplashImgUrl string    `json:"splash_img_url"`
+	IconImgUrl   string    `json:"icon_img_url"`
+	RaidId       uint      `json:"raid_id"`
+	// Blizzard's encounter ID. Warcraft Logs fights and Warcraft Recorder
+	// videos both carry it, so it's the key for matching pulls and videos.
+	EncounterID uint `json:"encounter_id"`
+	// Raider.IO's boss slug, which differs from ours for several bosses.
+	RaiderIOSlug  string         `json:"raiderio_slug"`
 	AssignmentMap datatypes.JSON `json:"assignment_map"`
 	Raid          Raid           `json:"raid"`
 }

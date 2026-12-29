@@ -1,4 +1,4 @@
-import type { CSSProperties, FC } from "react";
+import { useMemo, type CSSProperties, type FC } from "react";
 import Markdown from "react-markdown";
 import type { Components } from "react-markdown";
 import { defaultUrlTransform } from "react-markdown";
@@ -170,9 +170,16 @@ export const NoteDiffView: FC<NoteDiffViewProps> = ({
   const isDark = colorMode === "dark";
   const theme = noteThemes[themeId];
   const palette = isDark ? theme.dark : theme.light;
-  const headingFont = { fontFamily: theme.fonts.heading };
   const bodyFont = { fontFamily: theme.fonts.body };
-  const components = buildComponents(size, headingFont, theme.typography.spacingScale);
+  // Memoized: react-markdown treats each entry as a component type, so
+  // rebuilding them every render remounts the whole note (images reload,
+  // the scroll position jumps, GIFs restart) whenever the page re-renders.
+  const headingFamily = theme.fonts.heading;
+  const spacingScale = theme.typography.spacingScale;
+  const components = useMemo(
+    () => buildComponents(size, { fontFamily: headingFamily }, spacingScale),
+    [size, headingFamily, spacingScale],
+  );
 
   const urlTransform = (url: string) =>
     url.startsWith("spell:") ? url : defaultUrlTransform(url);

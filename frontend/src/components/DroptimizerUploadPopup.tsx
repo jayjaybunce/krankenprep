@@ -1,7 +1,8 @@
 import type { FC } from "react";
-import { useState } from "react";
-import { AlertCircle, CheckCircle2, LoaderCircle, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, LoaderCircle, Upload, X } from "lucide-react";
 import { useTeam } from "../hooks";
+import Tooltip from "./Tooltip";
 import {
   useUploadDroptimizer,
   DroptimizerUploadError,
@@ -108,8 +109,37 @@ const UploadResultRow: FC<UploadResultRowProps> = ({
 // only renders) whichever of those are actually on. One URL paste can go to
 // every enabled target at once — each gets its own row above with live
 // pending/success/error state instead of a single shared status.
-export const DroptimizerUploadPopup: FC = () => {
+// Lives in the app's nav rather than floating over the page (where it used
+// to cover the bottom-left of every screen):
+// - "sidebar": an icon in the desktop nav rail; the panel opens beside it.
+// - "drawer": a row in the mobile nav drawer; the panel opens inline below.
+export const DroptimizerUploadPopup: FC<{ placement: "sidebar" | "drawer" }> = ({
+  placement,
+}) => {
   const [isOpen, setIsOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // The sidebar panel floats over the page, so let it close the way a
+  // popover does. Upload state lives on in the mutations, not the panel.
+  useEffect(() => {
+    if (!isOpen || placement !== "sidebar") return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!panelRef.current?.contains(t) && !triggerRef.current?.contains(t)) {
+        setIsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [isOpen, placement]);
   const [inputValue, setInputValue] = useState("");
   const [selectedConfigId, setSelectedConfigId] = useState<string | null>(
     null,
@@ -168,26 +198,37 @@ export const DroptimizerUploadPopup: FC = () => {
     }
   };
 
-  return (
-    <div className="fixed bottom-6 left-6 z-(--z-overlay) flex flex-col items-start gap-3">
-      {/* Popup panel */}
-      {isOpen && team ? (
+  const panel = team ? (
         <div
-          className="
-            w-80 p-4 flex flex-col gap-3
+          ref={panelRef}
+          className={`
+            p-4 flex flex-col gap-3
             bg-gradient-to-b from-slate-900/95 to-slate-800/95
-            backdrop-blur-md
             border border-slate-700/50 rounded-xl
-            shadow-xl shadow-black/40
-          "
+            ${
+              placement === "sidebar"
+                ? "fixed bottom-4 left-20 z-(--z-overlay) w-80 backdrop-blur-md shadow-xl shadow-black/40"
+                : "w-full"
+            }
+          `}
         >
-          <div className="flex flex-col gap-0.5">
-            <h3 className="text-sm font-semibold text-white font-montserrat">
-              Upload Droptimizer
-            </h3>
-            <p className="text-xs text-slate-400 font-montserrat">
-              {team.team.name}
-            </p>
+          <div className="flex items-start gap-2">
+            <div className="flex-1 flex flex-col gap-0.5">
+              <h3 className="text-sm font-semibold text-white font-montserrat">
+                Upload Droptimizer
+              </h3>
+              <p className="text-xs text-slate-400 font-montserrat">
+                {team.team.name}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsOpen(false)}
+              aria-label="Close Droptimizer upload"
+              className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/60 transition"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
           <div className="h-px bg-gradient-to-r from-transparent via-cyan-500/50 to-transparent" />
 
@@ -316,26 +357,50 @@ export const DroptimizerUploadPopup: FC = () => {
             {isUploading ? "Uploading…" : "Upload"}
           </button>
         </div>
-      ) : (
-        <></>
-      )}
+  ) : null;
 
-      {/* Trigger button */}
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        title={isOpen ? "Close" : "Upload Droptimizer"}
-        className={`
-          flex items-center gap-2 rounded-xl transition-all duration-200
-          text-sm font-semibold font-montserrat
-          ${
+  if (placement === "drawer") {
+    return (
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={() => setIsOpen((o) => !o)}
+          aria-expanded={isOpen}
+          className={`w-full p-2 rounded-md bg-linear-to-r transition-all duration-200 flex items-center gap-2 border ${
             isOpen
-              ? "p-3 bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white"
-              : "px-5 py-3 text-white bg-gradient-to-br from-cyan-600 to-blue-700 hover:from-cyan-500 hover:to-blue-600 shadow-lg shadow-cyan-500/40 hover:shadow-cyan-500/60"
-          }
-        `}
-      >
-        {isOpen ? <X className="w-6 h-6" /> : "Droptimizer"}
-      </button>
-    </div>
+              ? "from-cyan-900/80 to-blue-900/80 border-cyan-400/60"
+              : "from-cyan-900/60 to-blue-900/60 border-cyan-500/20"
+          }`}
+        >
+          <Upload className="w-4 h-4 text-cyan-300" />
+          <span className="text-sm font-montserrat font-semibold text-cyan-300">
+            Droptimizer
+          </span>
+        </button>
+        {isOpen && panel}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <Tooltip content="Upload Droptimizer" side="right">
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={() => setIsOpen((o) => !o)}
+          aria-label="Upload Droptimizer"
+          aria-expanded={isOpen}
+          className={`w-full p-2 rounded-md bg-gradient-to-r transition-all duration-200 flex items-center justify-center border group ${
+            isOpen
+              ? "from-cyan-900/80 to-blue-900/80 border-cyan-400/60 shadow-lg shadow-cyan-500/20"
+              : "from-cyan-900/60 to-blue-900/60 border-cyan-500/20 hover:border-cyan-400/40 hover:from-cyan-800/60 hover:to-blue-800/60"
+          }`}
+        >
+          <Upload className="w-4 h-4 text-cyan-300 group-hover:text-cyan-200" />
+        </button>
+      </Tooltip>
+      {isOpen && panel}
+    </>
   );
 };

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { PrepPreferencesContext } from "./PrepPreferencesContext";
-import type { MarkdownSize, LayoutMode } from "./PrepPreferencesContext";
+import type { MarkdownSize, LayoutMode, RaidplanDock } from "./PrepPreferencesContext";
 import { noteThemes, DEFAULT_THEME_ID, type ThemeId } from "../data/noteThemes";
 import { useGoogleFont } from "../hooks";
 import type { FC, PropsWithChildren } from "react";
@@ -34,6 +34,24 @@ export const PrepPreferencesProvider: FC<PropsWithChildren> = ({ children }) => 
     () => readLS<LayoutMode>("layoutMode", "split"),
   );
 
+  const [raidplanDock, setRaidplanDockState] = useState<RaidplanDock>(
+    () => readLS<RaidplanDock>("raidplanDock", "side"),
+  );
+  const [raidplanSplit, setRaidplanSplitState] = useState<number>(() => {
+    const stored = Number(readLS<number>("raidplanSplit", 0.5));
+    return Number.isFinite(stored) ? stored : 0.5;
+  });
+
+  const setRaidplanDock = (dock: RaidplanDock) => {
+    setRaidplanDockState(dock);
+    writeLS("raidplanDock", dock);
+  };
+
+  const setRaidplanSplit = (split: number) => {
+    setRaidplanSplitState(split);
+    writeLS("raidplanSplit", split);
+  };
+
   const setMarkdownSize = (size: MarkdownSize) => {
     setMarkdownSizeState(size);
     writeLS("markdownSize", size);
@@ -63,6 +81,10 @@ export const PrepPreferencesProvider: FC<PropsWithChildren> = ({ children }) => 
         setMarkdownTheme,
         layoutMode,
         setLayoutMode,
+        raidplanDock,
+        setRaidplanDock,
+        raidplanSplit,
+        setRaidplanSplit,
       }}
     >
       {children}

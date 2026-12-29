@@ -92,6 +92,15 @@ func SeedExpansions(db *gorm.DB) error {
 				} else {
 					return fmt.Errorf("failed to query raid: %w", result.Error)
 				}
+			} else if raid.RaiderIOSlug != "" || raid.WCLZoneID != 0 {
+				// Self-healing like the season bonus IDs above: curated
+				// external IDs reach rows that existed before they did.
+				if err := db.Model(&dbRaid).Updates(map[string]any{
+					"raider_io_slug": raid.RaiderIOSlug,
+					"wcl_zone_id":    raid.WCLZoneID,
+				}).Error; err != nil {
+					return fmt.Errorf("failed to update raid %s external ids: %w", raid.Name, err)
+				}
 			}
 
 			// Seed each boss
@@ -108,6 +117,13 @@ func SeedExpansions(db *gorm.DB) error {
 						}
 					} else {
 						return fmt.Errorf("failed to query boss: %w", result.Error)
+					}
+				} else if boss.EncounterID != 0 || boss.RaiderIOSlug != "" {
+					if err := db.Model(&dbBoss).Updates(map[string]any{
+						"encounter_id":   boss.EncounterID,
+						"raider_io_slug": boss.RaiderIOSlug,
+					}).Error; err != nil {
+						return fmt.Errorf("failed to update boss %s external ids: %w", boss.Name, err)
 					}
 				}
 			}
