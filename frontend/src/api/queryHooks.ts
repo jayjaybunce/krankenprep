@@ -800,6 +800,8 @@ export type PullStats = {
     // Lowest boss % remaining among wipes before the first kill.
     best_percent: number | null
     best_phase: number
+    // Short label from the boss's phase description: "P3", "Int", "Main (2)".
+    best_phase_label: string
     best_phase_name: string
     best_is_intermission: boolean
     time_spent_seconds: number
@@ -927,6 +929,8 @@ export type BossPull = {
     // Encounter % remaining when the pull ended (0 on a kill).
     percent: number
     phase: number
+    // Short label from the boss's phase description ("" for single-phase bosses).
+    phase_label: string
     phase_name: string
     is_intermission: boolean
     item_level: number
@@ -969,6 +973,282 @@ export const useTeamBossPulls = (
             if (res.status === 404) throw new Error("not_found")
             if (!res.ok) throw new Error("Couldn't load pulls")
             return (await res.json()) as BossPulls
+        },
+    })
+}
+
+// ── Night reviews ────────────────────────────────────────────────────────
+
+export type NightBossSummary = {
+    boss_id: number
+    name: string
+    icon_img_url: string
+    raid_name: string
+    difficulty: "heroic" | "mythic"
+    pulls: number
+    kills: number
+    best_percent: number | null
+}
+
+export type NightSummary = {
+    // First pull's start, unix seconds. Used in the URL.
+    id: number
+    start_at: string
+    end_at: string
+    pulls: number
+    kills: number
+    combat_seconds: number
+    bosses: NightBossSummary[]
+}
+
+export type ReviewDeath = {
+    player: string
+    class: string
+    spec: string // Warcraft Logs icon name, e.g. "Mage-Frost"
+    at_seconds: number
+    ability_id: number
+    ability_name: string
+    ability_icon: string
+    // Within a second of the pull's first death.
+    first: boolean
+}
+
+export type ReviewPull = {
+    number: number
+    start_at: string
+    duration_seconds: number
+    kill: boolean
+    percent: number
+    phase: number
+    // Short label from the boss's phase description ("" for single-phase bosses).
+    phase_label: string
+    phase_name: string
+    is_intermission: boolean
+    wcl_url: string
+    deaths_loaded: boolean
+    deaths: ReviewDeath[]
+}
+
+export type ReviewBoss = NightBossSummary & {
+    pulls: ReviewPull[]
+    first_death_abilities: { ability_id: number; name: string; icon: string; count: number }[]
+    players: { player: string; class: string; spec: string; first_deaths: number; deaths: number }[]
+    wipe_phases: { label: string; name: string; count: number }[]
+}
+
+export type NightDetail = Omit<NightSummary, "bosses"> & {
+    bosses: ReviewBoss[]
+    warnings: string[]
+}
+
+export const useTeamReviewNights = (teamId: number) => {
+    const { url, headers, enabled } = useKpApi(`/teams/${teamId}/reviews/nights`)
+    return useQuery({
+        queryKey: ["team_review_nights", teamId],
+        enabled: enabled && teamId > 0,
+        staleTime: 60 * 1000,
+        queryFn: async () => {
+            const res = await fetch(url, { method: "GET", headers })
+            if (!res.ok) throw new Error("Couldn't load raid nights")
+            return (await res.json()) as { nights: NightSummary[]; pull_sync: PullSyncStatus }
+        },
+    })
+}
+
+export const useTeamReviewNight = (teamId: number, nightId: number) => {
+    const { url, headers, enabled } = useKpApi(`/teams/${teamId}/reviews/nights/${nightId}`)
+    return useQuery({
+        queryKey: ["team_review_night", teamId, nightId],
+        enabled: enabled && teamId > 0 && nightId > 0,
+        // Past nights don't change; deaths are stored once fetched.
+        staleTime: 5 * 60 * 1000,
+        retry: 1,
+        queryFn: async () => {
+            const res = await fetch(url, { method: "GET", headers })
+            if (res.status === 404) throw new Error("not_found")
+            if (!res.ok) throw new Error("Couldn't load raid night")
+            return (await res.json()) as NightDetail
+        },
+    })
+}
+
+// ── Player night reviews ─────────────────────────────────────────────────
+
+export type PlayerRole = "tank" | "healer" | "dps"
+
+export type NightPlayer = {
+    name: string
+    class: string
+    spec: string
+    role: PlayerRole
+    pulls_present: number
+    deaths: number
+    first_deaths: number
+}
+
+export type PlayerReviewData = {
+    player: { name: string; class: string; spec: string; role: PlayerRole; item_level: number }
+    night_pulls: number
+    pulls_present: number
+    present_seconds: number
+    alive_seconds: number
+    deaths: number
+    first_deaths: number
+    // Share of time alive spent casting; null with under a minute alive.
+    active_percent: number | null
+    role_active_median: number | null
+    pulls: {
+        boss_id: number
+        // Warcraft Logs encounter id.
+        encounter_id: number
+        boss_name: string
+        boss_icon: string
+        difficulty: "heroic" | "mythic"
+        number: number
+        duration_seconds: number
+        kill: boolean
+        percent: number
+        present: boolean
+        died_at_seconds: number | null
+        death_ability: string
+        death_icon: string
+        first_death: boolean
+        deaths: number
+        wcl_url: string
+    }[]
+    damage_taken: {
+        ability_id: number
+        name: string
+        icon: string
+        per_pull: number
+        role_median_per_pull: number
+        role_players: number
+    }[]
+    interrupts: { ability_id: number; name: string; icon: string; yours: number; raid_total: number }[]
+    dispels: { ability_id: number; name: string; icon: string; yours: number; raid_total: number }[]
+    parses: {
+        boss_name: string
+        difficulty: "heroic" | "mythic"
+        number: number
+        metric: "dps" | "hps"
+        rank_percent: number
+        bracket_percent: number
+        amount: number
+        wcl_url: string
+    }[]
+    warnings: string[]
+}
+
+export const useNightPlayers = (teamId: number, nightId: number) => {
+    const { url, headers, enabled } = useKpApi(`/teams/${teamId}/reviews/nights/${nightId}/players`)
+    return useQuery({
+        queryKey: ["team_night_players", teamId, nightId],
+        enabled: enabled && teamId > 0 && nightId > 0,
+        staleTime: 5 * 60 * 1000,
+        retry: 1,
+        queryFn: async () => {
+            const res = await fetch(url, { method: "GET", headers })
+            if (res.status === 404) throw new Error("not_found")
+            if (!res.ok) throw new Error("Couldn't load players")
+            return (await res.json()) as { players: NightPlayer[]; me: string | null; warnings: string[] }
+        },
+    })
+}
+
+export const useNightPlayerReview = (teamId: number, nightId: number, name: string) => {
+    const { url, headers, enabled } = useKpApi(
+        `/teams/${teamId}/reviews/nights/${nightId}/players/${encodeURIComponent(name)}`,
+    )
+    return useQuery({
+        queryKey: ["team_night_player", teamId, nightId, name],
+        enabled: enabled && teamId > 0 && nightId > 0 && name !== "",
+        staleTime: 5 * 60 * 1000,
+        retry: 1,
+        queryFn: async () => {
+            const res = await fetch(url, { method: "GET", headers })
+            if (res.status === 404) throw new Error("not_found")
+            if (!res.ok) throw new Error("Couldn't load player review")
+            return (await res.json()) as PlayerReviewData
+        },
+    })
+}
+
+export type CooldownKind = "major" | "defensive"
+
+export type CooldownSpell = {
+    id: number
+    name: string
+    icon: string
+    kind: CooldownKind
+    cooldown_seconds: number
+    // "top_logs": the typical gap between casts in top logs; "base": the listed cooldown.
+    cooldown_source: "top_logs" | "base"
+    charges: number
+}
+
+export type CooldownPhase = { label: string; name: string; intermission: boolean; start: number; end: number }
+
+export type CooldownPull = {
+    number: number
+    duration_seconds: number
+    kill: boolean
+    percent: number
+    phases: CooldownPhase[]
+    died_at_seconds: number | null
+    // Spell id -> cast times in seconds from the pull start.
+    casts: Record<string, number[]>
+    uses: Record<string, { used: number; possible: number }>
+    // Defensives off cooldown when the player died.
+    ready_at_death: number[]
+    wcl_url: string
+}
+
+export type CooldownBenchmarkPlayer = {
+    name: string
+    server: string
+    region: string
+    amount: number
+    item_level: number
+    duration_seconds: number
+    phases: CooldownPhase[]
+    casts: Record<string, number[]>
+    wcl_url: string
+}
+
+export type CooldownReviewData = {
+    spec: string
+    supported: boolean
+    encounter_id: number
+    boss_name: string
+    difficulty: "heroic" | "mythic"
+    metric: "dps" | "hps" | ""
+    spells: CooldownSpell[]
+    pulls: CooldownPull[]
+    // Null when the top logs couldn't be loaded.
+    benchmark: CooldownBenchmarkPlayer[] | null
+    warnings: string[]
+}
+
+export const useNightPlayerCooldowns = (
+    teamId: number,
+    nightId: number,
+    name: string,
+    encounterId: number,
+    difficulty: string,
+) => {
+    const { url, headers, enabled } = useKpApi(
+        `/teams/${teamId}/reviews/nights/${nightId}/players/${encodeURIComponent(name)}/cooldowns?encounter=${encounterId}&difficulty=${difficulty}`,
+    )
+    return useQuery({
+        queryKey: ["team_night_player_cooldowns", teamId, nightId, name, encounterId, difficulty],
+        enabled: enabled && teamId > 0 && nightId > 0 && name !== "" && encounterId > 0,
+        staleTime: 5 * 60 * 1000,
+        retry: 1,
+        queryFn: async () => {
+            const res = await fetch(url, { method: "GET", headers })
+            if (res.status === 404) throw new Error("not_found")
+            if (!res.ok) throw new Error("Couldn't load cooldowns")
+            return (await res.json()) as CooldownReviewData
         },
     })
 }

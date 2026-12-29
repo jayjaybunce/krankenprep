@@ -103,6 +103,15 @@ func SeedExpansions(db *gorm.DB) error {
 				}
 			}
 
+			// Prep page art is added after rows exist, so it is kept in sync the
+			// same way. Only set values are written, so clearing one in the
+			// seed data leaves the stored URL alone.
+			if raid.SceneImgUrl != "" && raid.SceneImgUrl != dbRaid.SceneImgUrl {
+				if err := db.Model(&dbRaid).Update("scene_img_url", raid.SceneImgUrl).Error; err != nil {
+					return fmt.Errorf("failed to update raid %s scene: %w", raid.Name, err)
+				}
+			}
+
 			// Seed each boss
 			for _, boss := range raid.Bosses {
 				boss.RaidId = dbRaid.Id
@@ -124,6 +133,11 @@ func SeedExpansions(db *gorm.DB) error {
 						"raider_io_slug": boss.RaiderIOSlug,
 					}).Error; err != nil {
 						return fmt.Errorf("failed to update boss %s external ids: %w", boss.Name, err)
+					}
+				}
+				if dbBoss.ID != 0 && boss.ModelImgUrl != "" && boss.ModelImgUrl != dbBoss.ModelImgUrl {
+					if err := db.Model(&dbBoss).Update("model_img_url", boss.ModelImgUrl).Error; err != nil {
+						return fmt.Errorf("failed to update boss %s model: %w", boss.Name, err)
 					}
 				}
 			}

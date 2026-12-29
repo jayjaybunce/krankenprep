@@ -1,8 +1,8 @@
 package models
 
 type Spell struct {
-	SpellID    int      `json:"spell_id" gorm:"primaryKey"`
-	SpellName  string   `json:"spell_name"`
+	SpellID    int       `json:"spell_id" gorm:"primaryKey"`
+	SpellName  string    `json:"spell_name"`
 	FileDataID *int      `json:"file_data_id"`
 	FileData   *FileData `json:"file_data" gorm:"-"`
 }

@@ -41,12 +41,6 @@ export const formatDuration = (seconds: number) => {
   return `${h}h ${m.toString().padStart(2, "0")}m`;
 };
 
-// Short phase label: "P2", or "Int" for an intermission.
-export const phaseLabel = (phase: number, isIntermission: boolean) => {
-  if (isIntermission) return "Int";
-  return phase > 0 ? `P${phase}` : "";
-};
-
 export type PullDifficulty = "heroic" | "mythic";
 export const PULL_DIFFICULTIES: PullDifficulty[] = ["heroic", "mythic"];
 
@@ -57,3 +51,15 @@ export const DIFF_FILL: Record<PullDifficulty, string> = {
   mythic: "bg-orange-600",
 };
 
+
+// Warcraft Logs icon assets.
+export const wclAbilityIcon = (icon: string) =>
+  icon ? `https://assets.rpglogs.com/img/warcraft/abilities/${icon}` : "";
+export const wclSpecIcon = (spec: string) =>
+  spec ? `https://assets.rpglogs.com/img/warcraft/icons/${spec}.jpg` : "";
+
+// "1:23" from seconds.
+export const formatClockSeconds = (seconds: number) => {
+  const s = Math.floor(seconds);
+  return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, "0")}`;
+};

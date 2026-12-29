@@ -21,6 +21,10 @@ type Raid struct {
 	Order        uint   `json:"order"`
 	Expansion    string `json:"expansion"`
 	SplashImgUrl string `json:"splash_img_url"`
+	// Raid scenery for the Prep page: behind the boss banner, and behind
+	// each boss's model (Boss.ModelImgUrl) at the foot of the sections
+	// sidebar. Wide art, cropped to fit, so keep the focus near the middle.
+	SceneImgUrl string `json:"scene_img_url"`
 	// External IDs used by the progression dashboard. Raider.IO sometimes
 	// groups several of our raids into one tier (e.g. Midnight S1's three
 	// raids are all "tier-mn-1"), and WCL ranks a whole tier as one zone,
@@ -60,7 +64,10 @@ type Boss struct {
 	Sections     []Section `json:"sections" gorm:"constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;"`
 	SplashImgUrl string    `json:"splash_img_url"`
 	IconImgUrl   string    `json:"icon_img_url"`
-	RaidId       uint      `json:"raid_id"`
+	// The boss's model on a transparent background, shown whole at the foot
+	// of the Prep sections sidebar over the raid's SceneImgUrl.
+	ModelImgUrl string `json:"model_img_url"`
+	RaidId      uint   `json:"raid_id"`
 	// Blizzard's encounter ID. Warcraft Logs fights and Warcraft Recorder
 	// videos both carry it, so it's the key for matching pulls and videos.
 	EncounterID uint `json:"encounter_id"`

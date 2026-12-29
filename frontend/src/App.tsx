@@ -18,6 +18,8 @@ import Team from "./components/Pages/Team";
 import { Loot } from "./components/Pages/Loot";
 import { Progression } from "./components/Pages/Progression";
 import { BossPulls } from "./components/Pages/BossPulls";
+import { Reviews } from "./components/Pages/Reviews";
+import { PlayerReview } from "./components/Pages/PlayerReview";
 import Profile from "./components/Pages/Profile";
 
 function App() {
@@ -52,6 +54,10 @@ function App() {
                         <Route path="/loot/*" element={<Loot />} />
                         <Route path="/progress" element={<Progression />} />
                         <Route path="/progress/boss/:bossId" element={<BossPulls />} />
+                        <Route path="/reviews" element={<Reviews />} />
+                        <Route path="/reviews/:nightId" element={<Reviews />} />
+                        <Route path="/reviews/:nightId/player" element={<PlayerReview />} />
+                        <Route path="/reviews/:nightId/player/:name" element={<PlayerReview />} />
                         <Route path="/profile" element={<Profile />} />
                       </Routes>
                     </Layout>

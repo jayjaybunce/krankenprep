@@ -30,6 +30,7 @@ type bossPull struct {
 	// Encounter % remaining when the pull ended (0 on a kill).
 	Percent        float64 `json:"percent"`
 	Phase          int     `json:"phase"`
+	PhaseLabel     string  `json:"phase_label"` // "" for a single-phase boss
 	PhaseName      string  `json:"phase_name"`
 	IsIntermission bool    `json:"is_intermission"`
 	ItemLevel      float64 `json:"item_level"`
@@ -129,15 +130,17 @@ func groupNights(pulls []models.WCLFight) []bossNight {
 			p := percent
 			n.BestPercent = &p
 		}
+		last := lastPullPhase(f)
 		n.Pulls = append(n.Pulls, bossPull{
 			Number:          i + 1,
 			StartAt:         f.StartAt,
 			DurationSeconds: int64(f.EndAt.Sub(f.StartAt).Seconds()),
 			Kill:            f.Kill,
 			Percent:         percent,
-			Phase:           f.LastPhase,
-			PhaseName:       f.LastPhaseName,
-			IsIntermission:  f.LastPhaseIsIntermission,
+			Phase:           last.ID,
+			PhaseLabel:      last.Label,
+			PhaseName:       last.Name,
+			IsIntermission:  last.Intermission,
 			ItemLevel:       f.AverageItemLevel,
 			Size:            f.Size,
 			WCLUrl:          fmt.Sprintf("https://www.warcraftlogs.com/reports/%s#fight=%d", f.ReportCode, f.FightID),
