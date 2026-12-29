@@ -31,6 +31,8 @@ export type Boss = {
   raid: Raid;
   splash_img_url: string;
   icon_img_url: string;
+  // Transparent boss model, shown at the foot of the Prep sections sidebar.
+  model_img_url?: string;
   assignment_map: AssignmentMap | null;
 };
 
@@ -42,6 +44,8 @@ export type Raid = {
   expansion: string;
   season_id: number;
   splash_img_url: string;
+  // Raid scenery for the Prep banner and behind the sidebar boss model.
+  scene_img_url?: string;
   season: Season;
   bosses: Boss[] | null;
 };

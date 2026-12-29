@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/datatypes"
+)
 
 // Warcraft Logs data synced for the progression dashboard. Everything is
 // scoped to a KrankenPrep team (never shared per guild) and tagged with the
@@ -22,10 +26,12 @@ type WCLReport struct {
 	GuildTagID uint      `json:"guild_tag_id"` // WCL team tag, 0 = untagged
 	StartTime  time.Time `json:"start_time"`
 	EndTime    time.Time `json:"end_time"`
-	// Final reports are no longer being logged to and are never refetched.
-	Final     bool      `json:"final"`
-	Source    string    `json:"source"`
-	FetchedAt time.Time `json:"fetched_at"`
+	// Final reports are no longer being logged to and are never refetched,
+	// unless DataVersion is behind (the sync then stores more per pull).
+	Final       bool      `json:"final"`
+	DataVersion int       `json:"-"`
+	Source      string    `json:"source"`
+	FetchedAt   time.Time `json:"fetched_at"`
 }
 
 // WCLFight is one boss pull within a report. The same pull can appear in
@@ -50,6 +56,20 @@ type WCLFight struct {
 	AverageItemLevel        float64   `json:"average_item_level"`
 	Size                    int       `json:"size"`
 	Source                  string    `json:"source"`
+	// The pull's phase markers from Warcraft Logs, as []WCLPhaseMarker
+	// (nil for pulls stored before markers were synced).
+	Phases datatypes.JSON `json:"-"`
+	// When this pull's deaths were fetched (nil = not yet). Reset whenever
+	// the report is re-synced, since its fights and deaths are replaced.
+	DeathsFetchedAt *time.Time `json:"-"`
+}
+
+// WCLPhaseMarker is one phase start within a pull, as Warcraft Logs marks it.
+type WCLPhaseMarker struct {
+	ID           int    `json:"id"`
+	Name         string `json:"name"`
+	Intermission bool   `json:"intermission"`
+	StartMs      int64  `json:"start_ms"` // from the pull's start
 }
 
 // TeamPullSync tracks pull syncing per team. LockedUntil doubles as a
@@ -80,4 +100,59 @@ type BossKillRank struct {
 	KillAt      time.Time `json:"-"` // pull start of the first kill used for the lookup
 	ComputedAt  time.Time `json:"-"`
 	Source      string    `json:"-"`
+}
+
+// WCLDeath is one player death in a synced pull, for night reviews.
+// Fetched on demand the first time a night is reviewed.
+type WCLDeath struct {
+	ID          uint   `json:"-" gorm:"primaryKey"`
+	TeamID      uint   `json:"-" gorm:"index:idx_wcl_death_team_fight;not null"`
+	ReportCode  string `json:"-" gorm:"index:idx_wcl_death_team_fight;not null"`
+	FightID     int    `json:"-" gorm:"index:idx_wcl_death_team_fight"`
+	PlayerName  string `json:"player"`
+	PlayerClass string `json:"class"` // e.g. "DeathKnight"
+	PlayerSpec  string `json:"spec"`  // WCL icon name, e.g. "DeathKnight-Frost"
+	// Milliseconds after the pull started.
+	AtMs        int64  `json:"at_ms"`
+	AbilityID   int    `json:"ability_id"`
+	AbilityName string `json:"ability_name"`
+	AbilityIcon string `json:"ability_icon"`
+	Source      string `json:"-"`
+}
+
+// WCLReportTables holds per-player stats from one report's summary tables
+// (damage done, healing, damage taken, interrupts, dispels, kill parses)
+// over a set of its pulls, for player reviews. FightsKey is the sorted
+// fight IDs the tables cover; Data is handlers.reportTables as JSON.
+type WCLReportTables struct {
+	TeamID     uint           `json:"-" gorm:"primaryKey;autoIncrement:false"`
+	ReportCode string         `json:"-" gorm:"primaryKey"`
+	FightsKey  string         `json:"-" gorm:"primaryKey"`
+	Data       datatypes.JSON `json:"-"`
+	FetchedAt  time.Time      `json:"-"`
+	Source     string         `json:"-"`
+}
+
+// WCLReportCasts holds tracked cooldown casts from one report over a set of
+// its pulls, for player reviews. FightsKey is the sorted fight IDs covered;
+// Data is handlers.reportCasts as JSON.
+type WCLReportCasts struct {
+	TeamID     uint           `json:"-" gorm:"primaryKey;autoIncrement:false"`
+	ReportCode string         `json:"-" gorm:"primaryKey"`
+	FightsKey  string         `json:"-" gorm:"primaryKey"`
+	Data       datatypes.JSON `json:"-"`
+	FetchedAt  time.Time      `json:"-"`
+	Source     string         `json:"-"`
+}
+
+// CooldownBenchmark is cooldown usage from top-ranked public logs of one
+// spec on one boss and difficulty. It comes from Warcraft Logs' public
+// rankings, not from any team's logs, so it is shared by all teams. Data is
+// handlers.benchmarkData as JSON.
+type CooldownBenchmark struct {
+	EncounterID uint           `json:"-" gorm:"primaryKey;autoIncrement:false"`
+	Difficulty  int            `json:"-" gorm:"primaryKey;autoIncrement:false"`
+	Spec        string         `json:"-" gorm:"primaryKey"`
+	Data        datatypes.JSON `json:"-"`
+	FetchedAt   time.Time      `json:"-"`
 }

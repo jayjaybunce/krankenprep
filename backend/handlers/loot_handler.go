@@ -806,7 +806,7 @@ func GetBossRollOverview(c *gin.Context) {
 }
 
 type raidRollOverviewBossEntry struct {
-	BossID uint                             `json:"boss_id"`
+	BossID uint                            `json:"boss_id"`
 	Rolls  []bossRollOverviewCharacterRoll `json:"rolls"`
 }
 
@@ -941,7 +941,7 @@ type itemRollOverviewWisher struct {
 }
 
 type itemRollOverviewResponse struct {
-	BonusIds string                    `json:"bonus_ids"`
+	BonusIds string                   `json:"bonus_ids"`
 	Wishers  []itemRollOverviewWisher `json:"wishers"`
 }
 

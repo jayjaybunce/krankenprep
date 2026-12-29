@@ -22,7 +22,6 @@ import {
   PULL_DIFFICULTIES,
   formatDuration,
   formatFullDate,
-  phaseLabel,
   timeAgo,
   type PullDifficulty,
 } from "../Progression/progressionUi";
@@ -536,7 +535,7 @@ const BestCell: FC<{
     );
   }
   if (!stats || stats.best_percent == null) return <Dash />;
-  const phase = phaseLabel(stats.best_phase, stats.best_is_intermission);
+  const phase = stats.best_phase_label;
   return (
     <span className="tabular-nums">
       <span className="font-semibold text-slate-900 dark:text-white">

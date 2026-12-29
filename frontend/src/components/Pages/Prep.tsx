@@ -17,7 +17,6 @@ import {
   BookOpen,
   Lightbulb,
   Users,
-  ArrowRight,
   HelpCircle,
   Pencil,
   Trash2,
@@ -28,7 +27,7 @@ import { AddSectionModal } from "../modals/AddSectionModal";
 import Badge from "../Badge";
 import { AddNoteModal } from "../modals/AddNoteModal";
 import { MarkdownGuideModal } from "../modals/MarkdownGuideModal";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import {
   useCreateNote,
   useCreateSection,
@@ -47,10 +46,10 @@ import {
 import { MarkdownRenderer } from "../MarkdownRenderer";
 import { noteThemes } from "../../data/noteThemes";
 import type { MarkdownSize } from "../../context/PrepPreferencesContext";
-import { BossDropdown } from "../BossSelection";
 import { AssignmentsModal } from "../modals/AssignmentsModal";
 import { parsePrepSplat, prepPath, type PrepRoute } from "../Prep/prepRoute";
 import { PrepHeader } from "../Prep/PrepHeader";
+import { PrepLanding } from "../Prep/PrepLanding";
 import { SectionPicker, SectionsSidebar } from "../Prep/SectionNav";
 import { ConfirmDelete, IconAction, NoteCard } from "../Prep/NoteCard";
 import { RaidplanPanel } from "../Prep/RaidplanPanel";
@@ -71,28 +70,35 @@ export const Prep: FC = () => {
   const route = useMemo(() => parsePrepSplat(splat), [splat]);
   const { data: expData } = useCurrentExpansion();
 
-  useDocumentTitle("Prep", boss?.name);
-
-  // Keep the selected boss in step with the URL. This runs whenever they
-  // differ (not only when no boss is selected yet), so back/forward and
-  // pasted links to another boss show the boss the URL names.
-  useEffect(() => {
-    if (!route.bossId || !expData) return;
-    if (boss?.id === Number(route.bossId)) return;
-
-    for (const exp of expData) {
+  // The URL decides what shows: /prep is the boss picker, /prep/:bossId
+  // that boss. (Going by the selected boss instead meant the nav's Prep
+  // link, which goes to /prep, could never get back to the picker.)
+  const routeBoss = useMemo(() => {
+    if (!route.bossId) return null;
+    for (const exp of expData ?? []) {
       for (const season of exp.seasons ?? []) {
         for (const raid of season.raids ?? []) {
           for (const b of raid.bosses ?? []) {
-            if (b.id === Number(route.bossId)) {
-              setBoss(b);
-              return;
-            }
+            if (b.id === Number(route.bossId)) return b;
           }
         }
       }
     }
-  }, [route.bossId, expData, boss, setBoss]);
+    return null;
+  }, [route.bossId, expData]);
+  const showBoss = !!routeBoss && boss?.id === routeBoss.id;
+
+  useDocumentTitle("Prep", showBoss ? boss?.name : undefined);
+
+  // Keep the selected boss in step with the URL, including clearing it on
+  // /prep, so back/forward, pasted links and the nav all agree with the page.
+  useEffect(() => {
+    if (!route.bossId) {
+      if (boss) setBoss(null);
+      return;
+    }
+    if (routeBoss && boss?.id !== routeBoss.id) setBoss(routeBoss);
+  }, [route.bossId, routeBoss, boss, setBoss]);
 
   if (isSessionLoading) {
     return (
@@ -108,13 +114,13 @@ export const Prep: FC = () => {
 
   return (
     <PrepPreferencesProvider>
-      {boss ? (
+      {showBoss ? (
         <div className="w-full flex flex-col px-3 py-3 lg:px-5 lg:py-4 lg:h-screen">
           <BossDisplay route={route} />
         </div>
-      ) : (
-        <div className="w-full h-full flex flex-col items-center px-4 py-5">
-          <NoSelectedBossDisplay />
+      ) : routeBoss || (route.bossId && !expData) ? null : (
+        <div className="w-full px-3 py-3 lg:px-5 lg:py-4">
+          <PrepLanding />
         </div>
       )}
     </PrepPreferencesProvider>
@@ -197,16 +203,17 @@ const BossDisplay: FC<{ route: PrepRoute }> = ({ route }) => {
 
   const isUserAdmin = ["owner", "admin"].includes(team?.name ?? "");
   const bossId = boss?.id?.toString();
-  const raidName = useMemo(() => {
+  const raid = useMemo(() => {
     for (const exp of expData ?? []) {
       for (const season of exp.seasons ?? []) {
         for (const raid of season.raids ?? []) {
-          if (raid.id === boss?.raid_id) return raid.name;
+          if (raid.id === boss?.raid_id) return raid;
         }
       }
     }
     return undefined;
   }, [expData, boss?.raid_id]);
+  const raidName = raid?.name;
 
   // Poll while the assignments modal is open so the 20-30 people who might
   // be looking at it during raid get told a newer note exists, instead of
@@ -346,6 +353,7 @@ const BossDisplay: FC<{ route: PrepRoute }> = ({ route }) => {
         raidName={raidName}
         iconUrl={boss?.icon_img_url}
         splashUrl={boss?.splash_img_url}
+        sceneUrl={raid?.scene_img_url}
         onOpenAssignments={() => setShowAssignments(true)}
       />
 
@@ -355,6 +363,8 @@ const BossDisplay: FC<{ route: PrepRoute }> = ({ route }) => {
       >
         {showSidebar && sections.length > 0 && (
           <SectionsSidebar
+            bossModelUrl={boss?.model_img_url}
+            sceneUrl={raid?.scene_img_url}
             sections={sections}
             selectedId={route.sectionId}
             onSelect={goToSection}
@@ -905,144 +915,6 @@ const UnauthenticatedPrepView: FC = () => {
             experience
           </p>
         </div>
-      </div>
-    </div>
-  );
-};
-
-const NoSelectedBossDisplay: FC = () => {
-  const { boss, setBoss } = useTeam();
-  const { data: expData } = useCurrentExpansion();
-
-  const raids =
-    expData
-      ?.flatMap(
-        (exp) =>
-          exp?.seasons?.flatMap(
-            (s) => s?.raids?.map((raid, i) => ({ raid, index: i })) ?? [],
-          ) ?? [],
-      )
-      ?.sort((a, b) => a.raid.order - b.raid.order) ?? [];
-
-  return (
-    <div className="w-full flex flex-col items-center justify-center py-16">
-      <div className="max-w-3xl w-full space-y-6">
-        <Card variant="elevated" hover={false}>
-          <div className="flex flex-col items-center text-center gap-5 p-10">
-            <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-widest text-cyan-500">
-                Encounter Guide
-              </p>
-              <h2 className="font-montserrat text-3xl font-bold dark:text-white text-black">
-                Select a Boss to Begin
-              </h2>
-              <p className="text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                Pick a raid boss to view and edit strategy notes for your team.
-              </p>
-            </div>
-            <div className="flex flex-col items-center gap-2 pt-2 w-72">
-              <span className="text-xs text-slate-500 dark:text-slate-500">
-                Choose a boss
-              </span>
-              <BossDropdown
-                raids={raids}
-                boss={boss}
-                setBoss={setBoss}
-                fullWidth
-              />
-            </div>
-          </div>
-        </Card>
-
-        <div className="grid md:grid-cols-2 gap-4">
-          <Card variant="bordered" hover={false}>
-            <div className="flex items-start gap-4 p-4">
-              <div className="shrink-0 p-2 bg-indigo-500/20 rounded-lg">
-                <Library className="w-6 h-6 text-indigo-400" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="font-montserrat font-bold dark:text-white text-black">
-                  Sections & Phases
-                </h3>
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Organize each encounter into phases, mechanics, and
-                  role-specific assignments.
-                </p>
-              </div>
-            </div>
-          </Card>
-
-          <Card variant="bordered" hover={false}>
-            <div className="flex items-start gap-4 p-4">
-              <div className="shrink-0 p-2 bg-orange-500/20 rounded-lg">
-                <FileText className="w-6 h-6 text-orange-400" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="font-montserrat font-bold dark:text-white text-black">
-                  Markdown Notes
-                </h3>
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Write rich notes with headers, lists, bold, and italics — no
-                  special tools needed.
-                </p>
-              </div>
-            </div>
-          </Card>
-
-          <Card variant="bordered" hover={false}>
-            <div className="flex items-start gap-4 p-4">
-              <div className="shrink-0 p-2 bg-cyan-500/20 rounded-lg">
-                <Users className="w-6 h-6 text-cyan-400" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="font-montserrat font-bold dark:text-white text-black">
-                  Team Collaboration
-                </h3>
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Admins author and update guides while the whole team follows
-                  along in real time.
-                </p>
-              </div>
-            </div>
-          </Card>
-
-          <Card variant="bordered" hover={false}>
-            <div className="flex items-start gap-4 p-4">
-              <div className="shrink-0 p-2 bg-purple-500/20 rounded-lg">
-                <Lightbulb className="w-6 h-6 text-purple-400" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="font-montserrat font-bold dark:text-white text-black">
-                  Role Tags
-                </h3>
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Tag sections by role — Tank, Healer, DPS — so everyone finds
-                  what's relevant to them.
-                </p>
-              </div>
-            </div>
-          </Card>
-        </div>
-
-        <Card variant="outlined" hover={false}>
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-6">
-            <div className="text-center md:text-left">
-              <h3 className="font-montserrat text-lg font-bold dark:text-white text-black mb-1">
-                Need a Visual Layout Too?
-              </h3>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                Create positioning diagrams and movement guides with the Raid
-                Planner.
-              </p>
-            </div>
-            <Link to="/plan/midnight">
-              <Button variant="primary" size="sm">
-                Open Planner
-                <ArrowRight className="w-4 h-4" />
-              </Button>
-            </Link>
-          </div>
-        </Card>
       </div>
     </div>
   );

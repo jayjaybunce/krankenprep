@@ -11,6 +11,7 @@ import {
   Home,
   Gem,
   Trophy,
+  ScanSearch,
 } from "lucide-react";
 import { useTeam, useTheme, useUser } from "../hooks";
 import { Descope, useSession } from "@descope/react-sdk";
@@ -37,6 +38,9 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
 
   const { team } = useTeam();
   const location = useLocation();
+  // Sections with sub-pages (e.g. /reviews/123) stay highlighted on them.
+  const isNavActive = (to: string) =>
+    to === "/" ? location.pathname === "/" : location.pathname.startsWith(to);
 
   const { data: expData } = useCurrentExpansion();
 
@@ -175,6 +179,7 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
               { to: "/prep", icon: BookOpen, label: "Prep" },
               ...(team ? [{ to: "/loot", icon: Gem, label: "Loot" }] : []),
               ...(team ? [{ to: "/progress", icon: Trophy, label: "Progress" }] : []),
+              ...(team ? [{ to: "/reviews", icon: ScanSearch, label: "Reviews" }] : []),
               ...(team ? [{ to: "/team", icon: ShieldHalf, label: "Team" }] : []),
             ] as const
           ).map(({ to, icon: Icon, label }) => (
@@ -182,18 +187,18 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
               key={to}
               to={to}
               className={`w-full p-2 rounded-md bg-linear-to-r transition-all duration-200 flex items-center gap-2 border ${
-                location.pathname === to
+                isNavActive(to)
                   ? "from-cyan-900/80 to-blue-900/80 border-cyan-400/60 shadow-lg shadow-cyan-500/20"
                   : "from-cyan-900/60 to-blue-900/60 border-cyan-500/20"
               }`}
             >
               <span className="relative inline-flex">
-                <Icon className={`w-4 h-4 ${location.pathname === to ? "text-cyan-200" : "text-cyan-300"}`} />
+                <Icon className={`w-4 h-4 ${isNavActive(to) ? "text-cyan-200" : "text-cyan-300"}`} />
                 {to === "/" && hasUnreadNews && (
                   <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-black" />
                 )}
               </span>
-              <span className={`text-sm font-montserrat font-semibold ${location.pathname === to ? "text-cyan-200" : "text-cyan-300"}`}>
+              <span className={`text-sm font-montserrat font-semibold ${isNavActive(to) ? "text-cyan-200" : "text-cyan-300"}`}>
                 {label}
               </span>
             </Link>
@@ -361,14 +366,36 @@ const Layout: FC<PropsWithChildren> = ({ children }) => {
                     <Link
                       to="/progress"
                       className={`w-full p-2 rounded-md bg-gradient-to-r transition-all duration-200 flex items-center justify-center gap-2 group ${
-                        location.pathname === "/progress"
+                        location.pathname.startsWith("/progress")
                           ? "from-cyan-900/80 to-blue-900/80 border-cyan-400/60 scale-[1.02] shadow-lg shadow-cyan-500/20"
                           : "from-cyan-900/60 to-blue-900/60 border-cyan-500/20 hover:border-cyan-400/40 hover:from-cyan-800/60 hover:to-blue-800/60"
                       } border`}
                     >
                       <Trophy
                         className={`w-4 h-4 ${
-                          location.pathname === "/progress"
+                          location.pathname.startsWith("/progress")
+                            ? "text-cyan-200"
+                            : "text-cyan-300 group-hover:text-cyan-200"
+                        }`}
+                      />
+                    </Link>
+                  </Tooltip>
+                ) : (
+                  <></>
+                )}
+                {team ? (
+                  <Tooltip content="Reviews" side="right">
+                    <Link
+                      to="/reviews"
+                      className={`w-full p-2 rounded-md bg-gradient-to-r transition-all duration-200 flex items-center justify-center gap-2 group ${
+                        location.pathname.startsWith("/reviews")
+                          ? "from-cyan-900/80 to-blue-900/80 border-cyan-400/60 scale-[1.02] shadow-lg shadow-cyan-500/20"
+                          : "from-cyan-900/60 to-blue-900/60 border-cyan-500/20 hover:border-cyan-400/40 hover:from-cyan-800/60 hover:to-blue-800/60"
+                      } border`}
+                    >
+                      <ScanSearch
+                        className={`w-4 h-4 ${
+                          location.pathname.startsWith("/reviews")
                             ? "text-cyan-200"
                             : "text-cyan-300 group-hover:text-cyan-200"
                         }`}

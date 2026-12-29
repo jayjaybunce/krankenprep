@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"krankenprep/database"
 	"krankenprep/models"
@@ -33,6 +34,9 @@ const (
 	wclReportsPageSize = 25
 	wclMaxReportPages  = 40 // safety cap: 1000 reports per zone per sync
 	wclFightsBatchSize = 8
+	// Bumped when the sync starts storing more per pull, so reports stored
+	// before are fetched once more. 1: phase markers.
+	reportDataVersion = 1
 )
 
 // Difficulties stored: normal, heroic, mythic (LFR and others are skipped).
@@ -139,6 +143,15 @@ func deleteTeamWCLData(tx *gorm.DB, teamID uint) error {
 	if err := tx.Where("team_id = ?", teamID).Delete(&models.WCLReport{}).Error; err != nil {
 		return fmt.Errorf("purge reports: %w", err)
 	}
+	if err := tx.Where("team_id = ?", teamID).Delete(&models.WCLReportTables{}).Error; err != nil {
+		return fmt.Errorf("purge report tables: %w", err)
+	}
+	if err := tx.Where("team_id = ?", teamID).Delete(&models.WCLReportCasts{}).Error; err != nil {
+		return fmt.Errorf("purge report casts: %w", err)
+	}
+	if err := tx.Where("team_id = ?", teamID).Delete(&models.WCLDeath{}).Error; err != nil {
+		return fmt.Errorf("purge deaths: %w", err)
+	}
 	if err := tx.Where("team_id = ?", teamID).Delete(&models.BossKillRank{}).Error; err != nil {
 		return fmt.Errorf("purge kill ranks: %w", err)
 	}
@@ -175,7 +188,14 @@ func syncZone(teamID uint, ref guildRef, zone uint) error {
 	if err != nil {
 		return fmt.Errorf("load newest report: %w", err)
 	}
-	if newest.ID != 0 {
+	// Reports stored by an older sync need fetching again, so list them all.
+	var outdated int64
+	if err := db.Model(&models.WCLReport{}).
+		Where("team_id = ? AND zone_id = ? AND data_version < ?", teamID, zone, reportDataVersion).
+		Count(&outdated).Error; err != nil {
+		return fmt.Errorf("count outdated reports: %w", err)
+	}
+	if newest.ID != 0 && outdated == 0 {
 		ms := float64(newest.StartTime.Add(-reportRelistWindow).UnixMilli())
 		start = &ms
 	}
@@ -210,7 +230,8 @@ func syncZone(teamID uint, ref guildRef, zone uint) error {
 		}
 	}
 
-	// Skip reports we already have in their final state.
+	// Skip reports we already have in their final state, stored by this
+	// version of the sync.
 	codes := make([]string, 0, len(listed))
 	for _, r := range listed {
 		codes = append(codes, r.Code)
@@ -218,13 +239,13 @@ func syncZone(teamID uint, ref guildRef, zone uint) error {
 	final := map[string]bool{}
 	if len(codes) > 0 {
 		var existing []models.WCLReport
-		if err := db.Select("code", "final").
+		if err := db.Select("code", "final", "data_version").
 			Where("team_id = ? AND code IN ?", teamID, codes).
 			Find(&existing).Error; err != nil {
 			return fmt.Errorf("load existing reports: %w", err)
 		}
 		for _, r := range existing {
-			final[r.Code] = r.Final
+			final[r.Code] = r.Final && r.DataVersion >= reportDataVersion
 		}
 	}
 	var pending []wclReportListItem
@@ -254,8 +275,12 @@ type wclFightItem struct {
 	LastPhaseIsIntermission bool    `json:"lastPhaseIsIntermission"`
 	StartTime               int64   `json:"startTime"`
 	EndTime                 int64   `json:"endTime"`
-	AverageItemLevel        float64 `json:"averageItemLevel"`
-	Size                    int     `json:"size"`
+	PhaseTransitions        []struct {
+		ID        int   `json:"id"`
+		StartTime int64 `json:"startTime"`
+	} `json:"phaseTransitions"`
+	AverageItemLevel float64 `json:"averageItemLevel"`
+	Size             int     `json:"size"`
 }
 
 type wclReportDetail struct {
@@ -264,16 +289,17 @@ type wclReportDetail struct {
 	Phases    []struct {
 		EncounterID uint `json:"encounterID"`
 		Phases      []struct {
-			ID   int    `json:"id"`
-			Name string `json:"name"`
+			ID             int    `json:"id"`
+			Name           string `json:"name"`
+			IsIntermission bool   `json:"isIntermission"`
 		} `json:"phases"`
 	} `json:"phases"`
 	Fights []wclFightItem `json:"fights"`
 }
 
 const wclReportFields = `startTime endTime
-      phases { encounterID phases { id name } }
-      fights(killType: Encounters) { id encounterID difficulty kill fightPercentage bossPercentage lastPhase lastPhaseIsIntermission startTime endTime averageItemLevel size }`
+      phases { encounterID phases { id name isIntermission } }
+      fights(killType: Encounters) { id encounterID difficulty kill fightPercentage bossPercentage lastPhase lastPhaseIsIntermission startTime endTime averageItemLevel size phaseTransitions { id startTime } }`
 
 // syncReportBatch fetches several reports' pulls in one query (aliased
 // report fields) and stores them.
@@ -312,13 +338,17 @@ func storeReport(teamID, zone uint, item wclReportListItem, detail *wclReportDet
 	reportStart := time.UnixMilli(detail.StartTime)
 	reportEnd := time.UnixMilli(detail.EndTime)
 
-	phaseNames := map[uint]map[int]string{}
+	type phaseInfo struct {
+		name         string
+		intermission bool
+	}
+	phaseInfos := map[uint]map[int]phaseInfo{}
 	for _, enc := range detail.Phases {
-		names := map[int]string{}
+		infos := map[int]phaseInfo{}
 		for _, p := range enc.Phases {
-			names[p.ID] = p.Name
+			infos[p.ID] = phaseInfo{p.Name, p.IsIntermission}
 		}
-		phaseNames[enc.EncounterID] = names
+		phaseInfos[enc.EncounterID] = infos
 	}
 
 	var tagID uint
@@ -326,22 +356,37 @@ func storeReport(teamID, zone uint, item wclReportListItem, detail *wclReportDet
 		tagID = item.GuildTag.ID
 	}
 	report := models.WCLReport{
-		TeamID:     teamID,
-		Code:       item.Code,
-		Title:      item.Title,
-		ZoneID:     zone,
-		GuildTagID: tagID,
-		StartTime:  reportStart,
-		EndTime:    reportEnd,
-		Final:      now.Sub(reportEnd) > reportFinalAfter,
-		Source:     models.WCLSourcePublic,
-		FetchedAt:  now,
+		TeamID:      teamID,
+		Code:        item.Code,
+		Title:       item.Title,
+		ZoneID:      zone,
+		GuildTagID:  tagID,
+		StartTime:   reportStart,
+		EndTime:     reportEnd,
+		Final:       now.Sub(reportEnd) > reportFinalAfter,
+		DataVersion: reportDataVersion,
+		Source:      models.WCLSourcePublic,
+		FetchedAt:   now,
 	}
 
 	fights := make([]models.WCLFight, 0, len(detail.Fights))
 	for _, f := range detail.Fights {
 		if f.EncounterID == 0 || !storedDifficulties[f.Difficulty] {
 			continue
+		}
+		markers := make([]models.WCLPhaseMarker, 0, len(f.PhaseTransitions))
+		for _, t := range f.PhaseTransitions {
+			info := phaseInfos[f.EncounterID][t.ID]
+			markers = append(markers, models.WCLPhaseMarker{
+				ID:           t.ID,
+				Name:         info.name,
+				Intermission: info.intermission,
+				StartMs:      max(t.StartTime-f.StartTime, 0),
+			})
+		}
+		phases, err := json.Marshal(markers)
+		if err != nil {
+			return fmt.Errorf("encode phases: %w", err)
 		}
 		fights = append(fights, models.WCLFight{
 			TeamID:                  teamID,
@@ -353,12 +398,13 @@ func storeReport(teamID, zone uint, item wclReportListItem, detail *wclReportDet
 			FightPercentage:         f.FightPercentage,
 			BossPercentage:          f.BossPercentage,
 			LastPhase:               f.LastPhase,
-			LastPhaseName:           phaseNames[f.EncounterID][f.LastPhase],
+			LastPhaseName:           phaseInfos[f.EncounterID][f.LastPhase].name,
 			LastPhaseIsIntermission: f.LastPhaseIsIntermission,
 			StartAt:                 reportStart.Add(time.Duration(f.StartTime) * time.Millisecond),
 			EndAt:                   reportStart.Add(time.Duration(f.EndTime) * time.Millisecond),
 			AverageItemLevel:        f.AverageItemLevel,
 			Size:                    f.Size,
+			Phases:                  phases,
 			Source:                  models.WCLSourcePublic,
 		})
 	}
@@ -367,7 +413,7 @@ func storeReport(teamID, zone uint, item wclReportListItem, detail *wclReportDet
 		if err := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "team_id"}, {Name: "code"}},
 			DoUpdates: clause.AssignmentColumns([]string{
-				"title", "zone_id", "guild_tag_id", "start_time", "end_time", "final", "source", "fetched_at",
+				"title", "zone_id", "guild_tag_id", "start_time", "end_time", "final", "data_version", "source", "fetched_at",
 			}),
 		}).Create(&report).Error; err != nil {
 			return fmt.Errorf("store report: %w", err)
@@ -375,6 +421,19 @@ func storeReport(teamID, zone uint, item wclReportListItem, detail *wclReportDet
 		if err := tx.Where("team_id = ? AND report_code = ?", teamID, item.Code).
 			Delete(&models.WCLFight{}).Error; err != nil {
 			return fmt.Errorf("replace fights: %w", err)
+		}
+		// Replaced fights are fetched again for reviews, so drop their deaths.
+		if err := tx.Where("team_id = ? AND report_code = ?", teamID, item.Code).
+			Delete(&models.WCLDeath{}).Error; err != nil {
+			return fmt.Errorf("replace deaths: %w", err)
+		}
+		if err := tx.Where("team_id = ? AND report_code = ?", teamID, item.Code).
+			Delete(&models.WCLReportTables{}).Error; err != nil {
+			return fmt.Errorf("replace report tables: %w", err)
+		}
+		if err := tx.Where("team_id = ? AND report_code = ?", teamID, item.Code).
+			Delete(&models.WCLReportCasts{}).Error; err != nil {
+			return fmt.Errorf("replace report casts: %w", err)
 		}
 		if len(fights) > 0 {
 			if err := tx.CreateInBatches(fights, 200).Error; err != nil {

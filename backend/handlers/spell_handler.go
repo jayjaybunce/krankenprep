@@ -9,9 +9,9 @@ import (
 )
 
 type SpellSearchResult struct {
-	SpellID    int    `json:"spell_id"`
-	SpellName  string `json:"spell_name"`
-	Filename   string `json:"filename"`
+	SpellID   int    `json:"spell_id"`
+	SpellName string `json:"spell_name"`
+	Filename  string `json:"filename"`
 }
 
 func SearchSpells(c *gin.Context) {

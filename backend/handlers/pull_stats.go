@@ -25,6 +25,7 @@ type pullStats struct {
 	// kill, with the phase that pull ended in. Nil once killed or with no wipes.
 	BestPercent        *float64 `json:"best_percent"`
 	BestPhase          int      `json:"best_phase"`
+	BestPhaseLabel     string   `json:"best_phase_label"`
 	BestPhaseName      string   `json:"best_phase_name"`
 	BestIsIntermission bool     `json:"best_is_intermission"`
 	// Time spent in pulls up to and including the first kill (or all
@@ -79,14 +80,16 @@ func computePullStats(pulls []models.WCLFight) pullStats {
 		if s.BestPercent == nil || p.FightPercentage < *s.BestPercent {
 			pct := p.FightPercentage
 			s.BestPercent = &pct
-			s.BestPhase = p.LastPhase
-			s.BestPhaseName = p.LastPhaseName
-			s.BestIsIntermission = p.LastPhaseIsIntermission
+			last := lastPullPhase(p)
+			s.BestPhase = last.ID
+			s.BestPhaseLabel = last.Label
+			s.BestPhaseName = last.Name
+			s.BestIsIntermission = last.Intermission
 		}
 	}
 	if s.PullsToKill != nil {
 		s.BestPercent = nil // the kill is the best pull
-		s.BestPhase, s.BestPhaseName, s.BestIsIntermission = 0, "", false
+		s.BestPhase, s.BestPhaseLabel, s.BestPhaseName, s.BestIsIntermission = 0, "", "", false
 	}
 	return s
 }

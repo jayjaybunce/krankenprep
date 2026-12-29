@@ -15,7 +15,6 @@ import {
   DIFF_TEXT,
   PULL_DIFFICULTIES,
   formatDuration,
-  phaseLabel,
   timeAgo,
   type PullDifficulty,
 } from "../Progression/progressionUi";
@@ -34,7 +33,7 @@ const formatPullLength = (seconds: number) =>
 
 const pullResult = (p: BossPull) => {
   if (p.kill) return "Kill";
-  const phase = phaseLabel(p.phase, p.is_intermission);
+  const phase = p.phase_label;
   return `${p.percent.toFixed(1)}%${phase ? ` · ${phase}` : ""}`;
 };
 
@@ -164,12 +163,12 @@ const BossPullsBody: FC<{
                   summary.best_percent != null ? (
                     <>
                       {summary.best_percent.toFixed(1)}%
-                      {phaseLabel(summary.best_phase, summary.best_is_intermission) && (
+                      {summary.best_phase_label && (
                         <span
                           className="ml-2 text-base font-semibold text-slate-500 dark:text-slate-400"
                           title={summary.best_phase_name || undefined}
                         >
-                          {phaseLabel(summary.best_phase, summary.best_is_intermission)}
+                          {summary.best_phase_label}
                         </span>
                       )}
                     </>

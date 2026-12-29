@@ -9,9 +9,20 @@ type SectionNavProps = {
   onAdd?: () => void;
 };
 
+type SidebarArt = {
+  // The boss model (transparent) and the raid scenery it stands in, shown
+  // at the bottom of the sidebar. Either may be missing.
+  bossModelUrl?: string;
+  sceneUrl?: string;
+};
+
 // Desktop: a narrow, compact list. One short row per section so a long
 // (and growing — weekly prog-note sections) list still fits on screen.
-export const SectionsSidebar: FC<SectionNavProps & { onCollapse: () => void }> = ({
+export const SectionsSidebar: FC<
+  SectionNavProps & SidebarArt & { onCollapse: () => void }
+> = ({
+  bossModelUrl,
+  sceneUrl,
   sections,
   selectedId,
   onSelect,
@@ -20,7 +31,7 @@ export const SectionsSidebar: FC<SectionNavProps & { onCollapse: () => void }> =
 }) => (
   <nav
     aria-label="Sections"
-    className="w-60 shrink-0 flex flex-col min-h-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-950/60"
+    className="w-60 shrink-0 flex flex-col min-h-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-950/60"
   >
     <div className="flex items-center gap-1 px-3 pt-3 pb-2 shrink-0">
       <span className="flex-1 text-[10px] font-semibold uppercase tracking-widest text-slate-500 dark:text-slate-400 font-montserrat">
@@ -77,7 +88,40 @@ export const SectionsSidebar: FC<SectionNavProps & { onCollapse: () => void }> =
         );
       })}
     </ul>
+
+    {bossModelUrl && <SidebarBoss modelUrl={bossModelUrl} sceneUrl={sceneUrl} />}
   </nav>
+);
+
+// The boss standing in a patch of raid scenery at the foot of the sidebar,
+// which is otherwise empty on most bosses. The model is taller than the
+// scenery, so its upper half stands against the sidebar itself. Hidden on
+// short screens, where the section list needs the room.
+const SidebarBoss: FC<{ modelUrl: string; sceneUrl?: string }> = ({
+  modelUrl,
+  sceneUrl,
+}) => (
+  <div
+    aria-hidden
+    className="relative h-72 shrink-0 pointer-events-none [@media(max-height:760px)]:hidden"
+  >
+    {sceneUrl && (
+      <div
+        className="absolute inset-x-0 bottom-0 h-48 bg-cover"
+        style={{
+          backgroundImage: `url(${sceneUrl})`,
+          backgroundPosition: "center 70%",
+          maskImage: "linear-gradient(to bottom, transparent, black 60%)",
+          WebkitMaskImage: "linear-gradient(to bottom, transparent, black 60%)",
+        }}
+      />
+    )}
+    <img
+      src={modelUrl}
+      alt=""
+      className="absolute bottom-2 inset-x-0 mx-auto h-64 max-w-[92%] object-contain object-bottom drop-shadow-[0_6px_14px_rgba(0,0,0,0.6)]"
+    />
+  </div>
 );
 
 // Mobile, and desktop with the sidebar hidden: one compact control that
