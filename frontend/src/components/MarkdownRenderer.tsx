@@ -7,6 +7,7 @@ import { PrismAsync as SyntaxHighlighter } from "react-syntax-highlighter";
 import { useTheme } from "../hooks";
 import { X } from "lucide-react";
 import { Link } from "react-router-dom";
+import { spellWowheadData, spellWowheadUrl } from "../utils/wowhead";
 import {
   noteFontScale,
   noteMarginScale,
@@ -287,7 +288,8 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = ({
         const [, spellId, spellName] = match;
         return (
           <a
-            href={`https://www.wowhead.com/spell=${spellId}`}
+            href={spellWowheadUrl(spellId)}
+            data-wowhead={spellWowheadData(spellId)}
             target="_blank"
             rel="noopener noreferrer"
             data-wh-icon-size="small"

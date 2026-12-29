@@ -2,6 +2,7 @@ import type { FC } from "react";
 import { ExternalLink } from "lucide-react";
 import { useSearchIcons } from "../api/queryHooks";
 import { useTheme } from "../hooks";
+import { spellWowheadData, spellWowheadUrl } from "../utils/wowhead";
 
 type SpellSearchAndSelectionProps = {
   top: number;
@@ -51,7 +52,8 @@ const IconSearchResult: FC<IconSearchResultProps> = ({
         {spell_name}
       </span>
       <a
-        href={`https://www.wowhead.com/spell=${spell_id}`}
+        href={spellWowheadUrl(spell_id)}
+        data-wowhead={spellWowheadData(spell_id)}
         target="_blank"
         rel="noopener noreferrer"
         title="View on Wowhead"
